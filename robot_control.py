@@ -62,8 +62,13 @@ class RobotHandle:
     # position succeeds, handing the MIT loop a big sudden jump to chase.
     # That was almost certainly the cause of the "freak out" - this clamp
     # forces every update to be a small, easy, nearby correction instead.
-    MAX_STEP_M = 0.006  # ~15cm/s max at 25fps; tune down further if still abrupt
-    MAX_ROT_STEP_RAD = 0.05  # ~1.25 rad/s max at 25fps; same jump-prevention, for roll
+    # Bumped from 0.006/0.05 for responsiveness - still a deliberate safety
+    # margin, not a max-speed target. Raise further only in small steps and
+    # only once you're comfortable with how it feels; drop back to the
+    # original values (in a comment above, if you ever need them again) if
+    # it feels abrupt rather than just "faster."
+    MAX_STEP_M = 0.010  # ~25cm/s max at 25fps
+    MAX_ROT_STEP_RAD = 0.08  # ~2 rad/s max at 25fps
 
     def __init__(
         self,

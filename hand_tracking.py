@@ -45,7 +45,7 @@ class HandObservation:
 
 
 class HandTracker:
-    def __init__(self, num_hands: int = 2, min_detection_confidence: float = 0.5):
+    def __init__(self, num_hands: int = 1, min_detection_confidence: float = 0.5):
         options = vision.HandLandmarkerOptions(
             base_options=BaseOptions(model_asset_path=str(MODEL_PATH)),
             running_mode=vision.RunningMode.VIDEO,

@@ -55,9 +55,11 @@ INVERT_JOINT5 = True
 # TODO calibrate: run example/7_arm_ik_control.py's `g <pos>` command by hand
 # to find your gripper's real closed/open radian values before trusting this.
 GRIPPER_CLOSED = 0.0
-GRIPPER_OPEN = 1.8  # widened from 1.2
+GRIPPER_OPEN = 1.8  # widened from 1.2; adjustable live via the settings panel
+GRIPPER_OPEN_MIN = 0.5  # settings-panel slider bounds
+GRIPPER_OPEN_MAX = 3.0
 
-SMOOTHING_ALPHA = 0.35  # EMA factor; lower = smoother but laggier, higher = snappier
+SMOOTHING_ALPHA = 0.5  # EMA factor; lower = smoother but laggier, higher = snappier
 
 # -- engage gate: hold right hand in the center zone this long to unlock ----
 LOCK_ZONE_CENTER = (0.5, 0.5)   # normalized image coords

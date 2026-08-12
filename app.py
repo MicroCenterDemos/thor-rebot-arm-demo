@@ -35,6 +35,7 @@ import mapping
 from hand_tracking import HandTracker, draw_engage_guide, draw_landmarks
 from mapping import EmaSmoother, hand_to_target, hand_to_joint1, joint1_to_joint5
 from robot_control import RobotHandle, JOINT1_IDX, JOINT5_IDX, JOINT6_IDX
+from settings_panel import SettingsPanel
 
 WINDOW = "reBot Arm - Hand Teleop"
 FRAME_W, FRAME_H = 960, 540
@@ -69,8 +70,25 @@ class App:
             )
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_W)
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_H)
+        self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+        self.cap.set(cv2.CAP_PROP_FPS, 30)
+        # Default V4L2 capture queues a few frames deep; if our loop ever
+        # falls slightly behind the camera, read() then hands back a stale
+        # buffered frame instead of the current one, and that lag compounds
+        # every frame it can't catch up. Pin the queue to 1 so read() always
+        # returns the newest frame available. (Silently ignored by backends
+        # that don't support it - harmless either way.)
+        self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
-        self.tracker = HandTracker(num_hands=2)
+        # num_hands=1: we only ever act on one hand's data. 2 was for the
+        # "is this a detection failure or a wrong-hand-label failure"
+        # debugging phase (see hand_tracking.HandObservation.matches_target)
+        # - that's served its purpose, and running 2-hand landmark inference
+        # every frame costs real latency for a debug view we don't need
+        # day-to-day. A single wrong hand in frame still reports correctly
+        # (matches_target=False) with num_hands=1; you just can't see both
+        # hands debugged at once anymore.
+        self.tracker = HandTracker(num_hands=1)
         self.smoother = EmaSmoother()
         self.robot = RobotHandle(
             ready_forward_offset=mapping.READY_FORWARD_OFFSET,
@@ -86,10 +104,13 @@ class App:
         self._j5 = 0.0
 
         self.pending_action: str | None = None
+        self.settings = SettingsPanel(FRAME_W, FRAME_H)
         cv2.namedWindow(WINDOW)
         cv2.setMouseCallback(WINDOW, self._on_mouse)
 
     def _on_mouse(self, event, x, y, flags, userdata) -> None:
+        if self.settings.handle_mouse(event, x, y):
+            return  # gear/panel consumed this event
         if event != cv2.EVENT_LBUTTONDOWN:
             return
         for name, box in BUTTONS.items():
@@ -191,7 +212,7 @@ class App:
             return "TRACKING"
         if self.lock_started is not None:
             return "READY (hold still to unlock...)"
-        return "READY (put right hand in the circle)"
+        return f"READY (put {self.settings.want_handedness.lower()} hand in the circle)"
 
     def _draw_hud(self, frame, obs, target, fps: float) -> None:
         if obs.present:
@@ -243,15 +264,19 @@ class App:
                     break
                 frame = cv2.flip(frame, 1)  # mirror, per requested X-axis mapping
 
-                obs = self.tracker.process(frame, want_handedness="Right")
+                obs = self.tracker.process(frame, want_handedness=self.settings.want_handedness)
                 draw_landmarks(frame, obs)
 
-                now = time.monotonic()
+                now = time.monotonic()  # single timestamp, reused for both fps and control logic
+                fps = 1.0 / max(now - t_last, 1e-6)
+                t_last = now
+
                 target = self._update_control(obs, now)
                 self._draw_gate_guide(frame, obs, now)
 
                 self._draw_buttons(frame)
                 self._draw_hud(frame, obs, target, fps)
+                self.settings.draw(frame)
                 cv2.imshow(WINDOW, frame)
 
                 self._handle_action()
@@ -266,10 +291,6 @@ class App:
                 if key == ord(" "):
                     self.robot.estop()
                     self._reset_gate()
-
-                now2 = time.monotonic()
-                fps = 1.0 / max(now2 - t_last, 1e-6)
-                t_last = now2
         finally:
             self.robot.disable()
             self.tracker.close()
