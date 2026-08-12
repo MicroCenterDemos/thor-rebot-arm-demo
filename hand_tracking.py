@@ -1,0 +1,177 @@
+"""Webcam hand tracking via MediaPipe Tasks HandLandmarker.
+
+mediapipe 1.0.0 dropped the old `mediapipe.solutions.hands` convenience API,
+so this uses the newer Tasks API directly, and draws the skeleton by hand
+since `mediapipe.solutions.drawing_utils` is also gone.
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import cv2
+import numpy as np
+from mediapipe.tasks.python import vision
+from mediapipe.tasks.python.core.base_options import BaseOptions
+from mediapipe import Image, ImageFormat
+
+MODEL_PATH = Path(__file__).parent / "models" / "hand_landmarker.task"
+
+# Standard 21-point hand connectivity (MediaPipe hand landmark topology),
+# used for drawing since drawing_utils no longer ships with the package.
+HAND_CONNECTIONS = [
+    (0, 1), (1, 2), (2, 3), (3, 4),          # thumb
+    (0, 5), (5, 6), (6, 7), (7, 8),          # index
+    (5, 9), (9, 10), (10, 11), (11, 12),     # middle
+    (9, 13), (13, 14), (14, 15), (15, 16),   # ring
+    (13, 17), (17, 18), (18, 19), (19, 20),  # pinky
+    (0, 17),                                  # palm base
+]
+
+WRIST, THUMB_TIP, INDEX_TIP, INDEX_MCP, MIDDLE_MCP, PINKY_MCP = 0, 4, 8, 5, 9, 17
+
+
+@dataclass
+class HandObservation:
+    present: bool
+    matches_target: bool = False                     # True iff handedness == what we asked for
+    palm_xy_norm: tuple[float, float] = (0.5, 0.5)  # (x, y) in [0,1], image space
+    pinch_norm: float = 0.0                          # 0 = pinched shut, 1 = fully open
+    rotation_rad: float = 0.0                        # in-plane wrist twist; 0 = fingers pointing straight up
+    landmarks_px: list[tuple[int, int]] | None = None
+    handedness: str = ""
+    handedness_score: float = 0.0
+
+
+class HandTracker:
+    def __init__(self, num_hands: int = 2, min_detection_confidence: float = 0.5):
+        options = vision.HandLandmarkerOptions(
+            base_options=BaseOptions(model_asset_path=str(MODEL_PATH)),
+            running_mode=vision.RunningMode.VIDEO,
+            num_hands=num_hands,
+            min_hand_detection_confidence=min_detection_confidence,
+            min_hand_presence_confidence=min_detection_confidence,
+            min_tracking_confidence=min_detection_confidence,
+        )
+        self._detector = vision.HandLandmarker.create_from_options(options)
+        self._t0 = time.monotonic()
+
+    def process(self, frame_bgr: np.ndarray, want_handedness: str | None = "Right") -> HandObservation:
+        """Always returns whatever hand it found (for display/debugging),
+        with `matches_target` telling the caller whether it's the hand they
+        asked for. This deliberately does NOT hide non-matching hands, so a
+        "wrong handedness label" failure looks different on screen than a
+        "no hand detected at all" failure."""
+        h, w = frame_bgr.shape[:2]
+        rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+        mp_image = Image(image_format=ImageFormat.SRGB, data=rgb)
+        timestamp_ms = int((time.monotonic() - self._t0) * 1000)
+        result = self._detector.detect_for_video(mp_image, timestamp_ms)
+
+        if not result.hand_landmarks:
+            return HandObservation(present=False)
+
+        idx = 0
+        if want_handedness is not None and result.handedness:
+            match = next(
+                (i for i, hlist in enumerate(result.handedness)
+                 if hlist and hlist[0].category_name == want_handedness),
+                None,
+            )
+            if match is not None:
+                idx = match  # else fall through and just show hand[0] for debugging
+
+        lm = result.hand_landmarks[idx]
+        handedness = result.handedness[idx][0].category_name if result.handedness else ""
+        handedness_score = result.handedness[idx][0].score if result.handedness else 0.0
+        matches_target = want_handedness is None or handedness == want_handedness
+        px = [(int(p.x * w), int(p.y * h)) for p in lm]
+
+        palm = lm[MIDDLE_MCP]
+        hand_scale = _dist(lm[WRIST], lm[MIDDLE_MCP]) + 1e-6
+        pinch_raw = _dist(lm[THUMB_TIP], lm[INDEX_TIP]) / hand_scale
+        # Empirically pinch/hand-scale ratio runs ~0.1 (pinched) to ~1.3 (open hand).
+        pinch_norm = float(np.clip((pinch_raw - 0.1) / (1.3 - 0.1), 0.0, 1.0))
+
+        # In-plane wrist rotation: angle of wrist->middle_mcp vector, 0 when
+        # pointing straight up in the (already-mirrored) image, positive =
+        # twisted clockwise. Deliberately image-plane only (2D), not a full
+        # 3D wrist pose estimate - matches "rotation of the hand on screen".
+        wrist, mid = lm[WRIST], lm[MIDDLE_MCP]
+        rotation_rad = float(np.arctan2(mid.x - wrist.x, -(mid.y - wrist.y)))
+
+        return HandObservation(
+            present=True,
+            matches_target=matches_target,
+            palm_xy_norm=(palm.x, palm.y),
+            pinch_norm=pinch_norm,
+            rotation_rad=rotation_rad,
+            landmarks_px=px,
+            handedness=handedness,
+            handedness_score=handedness_score,
+        )
+
+    def close(self) -> None:
+        self._detector.close()
+
+
+def _dist(a, b) -> float:
+    return float(np.hypot(a.x - b.x, a.y - b.y))
+
+
+def draw_engage_guide(
+    frame_bgr: np.ndarray,
+    center_px: tuple[int, int],
+    radius_px: int,
+    color: tuple[int, int, int],
+    progress: float | None = None,
+) -> None:
+    """Draws the 'put your right hand here, like this' guide: a zone circle
+    (optionally with a progress ring while the 3s hold is counting) plus a
+    simple index+middle-extended hand icon, all in the given color."""
+    cx, cy = center_px
+    cv2.circle(frame_bgr, (cx, cy), radius_px, color, 2, cv2.LINE_AA)
+    if progress is not None:
+        cv2.ellipse(
+            frame_bgr, (cx, cy), (radius_px + 10, radius_px + 10), 0,
+            -90, -90 + 360 * max(0.0, min(1.0, progress)),
+            (0, 255, 255), 5, cv2.LINE_AA,
+        )
+
+    s = radius_px
+    palm = (cx, cy + int(0.35 * s))
+    cv2.ellipse(frame_bgr, palm, (int(0.32 * s), int(0.24 * s)), 0, 0, 360, color, 2, cv2.LINE_AA)
+    # index + middle, extended straight up with a slight splay
+    cv2.line(frame_bgr, (palm[0] - int(0.10 * s), palm[1] - int(0.15 * s)),
+              (palm[0] - int(0.16 * s), palm[1] - int(0.85 * s)), color, 3, cv2.LINE_AA)
+    cv2.line(frame_bgr, (palm[0] + int(0.06 * s), palm[1] - int(0.15 * s)),
+              (palm[0] + int(0.10 * s), palm[1] - int(0.90 * s)), color, 3, cv2.LINE_AA)
+    # ring + pinky, curled into the palm
+    cv2.line(frame_bgr, (palm[0] + int(0.22 * s), palm[1] - int(0.05 * s)),
+              (palm[0] + int(0.30 * s), palm[1] - int(0.20 * s)), color, 3, cv2.LINE_AA)
+    cv2.line(frame_bgr, (palm[0] + int(0.32 * s), palm[1] + int(0.02 * s)),
+              (palm[0] + int(0.38 * s), palm[1] - int(0.08 * s)), color, 3, cv2.LINE_AA)
+    # thumb, out to the side
+    cv2.line(frame_bgr, (palm[0] - int(0.30 * s), palm[1] + int(0.05 * s)),
+              (palm[0] - int(0.45 * s), palm[1] - int(0.10 * s)), color, 3, cv2.LINE_AA)
+
+
+def draw_landmarks(frame_bgr: np.ndarray, obs: HandObservation) -> None:
+    if not obs.present or not obs.landmarks_px:
+        return
+    # matched (target) hand draws green; a detected-but-wrong hand draws
+    # orange, so "no hand at all" vs. "wrong hand seen" look different.
+    line_color = (0, 220, 0) if obs.matches_target else (0, 140, 255)
+    for i, j in HAND_CONNECTIONS:
+        cv2.line(frame_bgr, obs.landmarks_px[i], obs.landmarks_px[j], line_color, 2)
+    for idx, (x, y) in enumerate(obs.landmarks_px):
+        color = (0, 120, 255) if idx in (THUMB_TIP, INDEX_TIP) else line_color
+        cv2.circle(frame_bgr, (x, y), 4, color, -1)
+    cv2.line(
+        frame_bgr,
+        obs.landmarks_px[THUMB_TIP],
+        obs.landmarks_px[INDEX_TIP],
+        (0, 120, 255),
+        2,
+    )
