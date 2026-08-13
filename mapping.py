@@ -1,55 +1,84 @@
-"""Hand-landmark -> robot Cartesian target mapping.
+"""Hand-landmark -> robot Cartesian/joint mapping.
 
-Per the requested scheme (single hand, position-only, gripper via pinch):
-  - hand Y (image vertical)          -> robot Y  (left / right)
-  - hand X (image horiz., mirrored)  -> robot Z  (up / down)
-  - robot X (forward reach)          -> held fixed
-  - thumb-index pinch distance       -> gripper open/close
+Current scheme: a workspace "box" (BOX_X/BOX_Y/BOX_Z, editable live via the
+box-editor overlay - see box_editor.py) bounds where the end effector can
+go, and the hand maps onto it 1:1 on every axis:
+
+  - hand X (image horiz., mirrored)  -> BOX_Z (lateral)
+  - hand Y (image vertical)          -> BOX_Y (height); the bottom of the
+        range also tilts the end effector forward, proportional to how
+        close to the bottom it is - like reaching down for something on a
+        table. Top of the range = no tilt.
+  - hand scale (size in frame, depth proxy) -> BOX_X (forward reach):
+        bigger/closer hand = more forward reach
+  - hand rotation (in-plane wrist twist) -> joint6 (wrist roll) - not part
+        of the box; the wrist doesn't have its own Cartesian axis here
+  - thumb-index pinch distance -> gripper open/close
+
+BOX_X/Y/Z's axis *labels* are this app's own convention, not the URDF's:
+BOX_X = forward/depth, BOX_Y = height, BOX_Z = lateral. robot_control.py's
+update_arm_target() is the one place that maps these onto the arm's actual
+(x, y, z) = (forward, lateral, height) Cartesian frame - see its docstring.
+
+joint1 (base yaw) is no longer commanded directly: with X and Z now real
+Cartesian targets, whole-arm IK naturally solves whatever joint1 angle
+points the arm at the requested (X, Z), which is simpler and more correct
+than us computing it ourselves. joint5 is still slaved to keep the end
+effector planar (joint1_to_joint5()), just fed the *solved* joint1 value
+(read back after the IK call) instead of a hand-derived one.
 
 The camera frame is flipped horizontally before it ever reaches this module
-(see app.py), so "mirrored" is already baked in by the time palm_xy_norm
-arrives here - this file only does the linear remap + smoothing.
+(see app.py), so "mirrored"/"rotation" are already in mirror-view terms by
+the time palm_xy_norm/rotation_rad arrive here.
 
-All the *_RANGE / *_FIXED constants below are placeholders taken from the
-vendor library's own example targets (see reBotArm_control_py/example/7_*.py)
--- sane order-of-magnitude, but NOT verified safe for your specific arm/table
-setup. Tighten them before running near people or obstacles, and flip the
-INVERT_* flags if an axis moves the wrong way.
+Every range/limit below is a placeholder - conservative, but unverified for
+your specific arm/table setup. Flip the INVERT_* flags if an axis moves the
+wrong way; most of them have already needed it once.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+# -- workspace box: overwritten by init_box_defaults() once the arm's real
+# ready pose is known (see app.py); these are just import-time fallbacks.
+BOX_X_RANGE = (0.25, 0.40)  # meters, forward reach
+BOX_Y_RANGE = (0.17, 0.37)  # meters, height
+BOX_Z_RANGE = (-0.15, 0.15)  # meters, lateral
 
-ROBOT_X_FIXED = 0.28          # meters, forward reach (kept constant for now)
-ROBOT_Y_RANGE = (-0.15, 0.15)  # meters, left/right
-ROBOT_Z_RANGE = (0.12, 0.32)   # meters, up/down
-INVERT_Y_AXIS = False
-INVERT_Z_AXIS = False
+# Absolute bounds the box editor will not let any face cross, regardless of
+# how it's dragged - a coarse backstop against defining an obviously-broken
+# workspace, not a substitute for verifying reachability by testing. (Real
+# reachability at the low end also still depends on the arm's own joint
+# limits/self-collision, which nothing here checks - test cautiously.)
+BOX_X_ABS_LIMIT = (0.10, 0.55)
+# The arm is mounted on a 5" platform, so Z=0 (its own base/URDF origin) is
+# 5" = 0.127m above the actual floor - negative height here is expected and
+# needed to let the box reach the floor, not a sign of a bug.
+BOX_Y_ABS_LIMIT = (-0.127, 0.55)  # -5in (floor) to +21.7in
+BOX_Z_ABS_LIMIT = (-0.35, 0.35)
+BOX_MIN_SPAN = 0.02  # meters; a face can't be dragged past its opposite face
 
-# Working backwards from the gripper: position (x/y/z) tracking is disabled
-# for now while joint6 rotation gets dialed in on its own. When locked, x/y/z
-# hold at the ready pose and only rotation (-> roll -> joint6) + gripper move.
-POSITION_LOCKED = True
+INVERT_LATERAL = True  # mirrors the person's arm movement (was INVERT_JOINT1)
+INVERT_HEIGHT = False
+INVERT_TILT = False
+INVERT_DEPTH = False
 
-# joint6's real URDF limit is ±pi (full wrist-roll range, confirmed via
-# Pinocchio - see get_joint_limits()); this is a tighter, comfortable-wrist-
-# twist range mapped onto it, well inside the mechanical limit.
+MAX_TILT_PITCH = 0.9  # radians (~52deg), max forward tilt at the bottom of BOX_Y
+
+# hand_scale (wrist-to-middle-knuckle normalized image distance) calibration
+# for the depth/forward-reach proxy - very much a "test and adjust" pair,
+# depends on your camera and how close you naturally hold your hand.
+HAND_SCALE_NEAR = 0.22  # hand_scale value that maps to BOX_X's far end (max reach)
+HAND_SCALE_FAR = 0.09   # hand_scale value that maps to BOX_X's near end (min reach)
+
+# joint6's real URDF limit is ±pi (full wrist-roll range); this is a
+# tighter, comfortable-wrist-twist range mapped onto it.
 ROTATION_RANGE = (-1.4, 1.4)  # radians (~-80deg to +80deg) -> joint6 target
 INVERT_ROTATION = True
 
-# joint1 (base yaw) - this is "the x direction": screen-center = 0
-# ("zero'd"), hand left/right of center sweeps it. Real URDF limit is
-# +-2.8 rad; this is a comfortable sub-range. joint5 is driven to the exact
-# inverse of joint1 (see joint1_to_joint5()) to keep the end effector's
-# orientation planar as the base swings - its own real limit (+-1.57 rad)
-# is enforced as a defensive clamp in case JOINT1_RANGE ever gets widened
-# past what joint5 can follow.
-JOINT1_RANGE = (-1.0, 1.0)  # radians (~-57deg to +57deg) -> joint1 target
-INVERT_JOINT1 = True  # mirrors the person's arm movement
-JOINT5_LIMIT = (-1.57, 1.57)  # real URDF limit, defensive clamp only
-# Independent of INVERT_JOINT1 - this is specifically "does joint5 need the
-# same sign as joint1, or the opposite, to actually cancel its yaw and keep
-# the end effector planar". True = same sign as joint1.
+# joint5's real limit (+-1.57 rad) is enforced as a defensive clamp in
+# joint1_to_joint5() regardless of how far the *solved* joint1 swings.
+JOINT5_LIMIT = (-1.57, 1.57)
+# Does joint5 need the same sign as the solved joint1, or the opposite, to
+# actually cancel its yaw and keep the end effector planar?
 INVERT_JOINT5 = True
 
 # TODO calibrate: run example/7_arm_ik_control.py's `g <pos>` command by hand
@@ -75,13 +104,15 @@ READY_FORWARD_OFFSET = 0.0508  # ~2 inches, meters
 READY_RAISE_OFFSET = 0.0508    # ~2 inches, meters
 
 
-@dataclass
-class Target:
-    x: float
-    y: float
-    z: float
-    gripper: float
-    roll: float = 0.0
+def init_box_defaults(ready_pose: tuple[float, float, float]) -> None:
+    """Center the workspace box on the arm's real ready pose. Called once
+    from app.py after the arm's kinematics are known (mapping.py can't
+    compute this itself - it has no hardware/URDF access)."""
+    global BOX_X_RANGE, BOX_Y_RANGE, BOX_Z_RANGE
+    rx, ry, rz = ready_pose
+    BOX_X_RANGE = (rx - 0.08, rx + 0.08)
+    BOX_Y_RANGE = (rz - 0.10, rz + 0.10)
+    BOX_Z_RANGE = (ry - 0.15, ry + 0.15)
 
 
 class EmaSmoother:
@@ -107,45 +138,57 @@ def _lerp(t: float, lo: float, hi: float) -> float:
     return lo + t * (hi - lo)
 
 
-def hand_to_target(
-    x_norm: float, y_norm: float, pinch_norm: float, rotation_rad: float,
-    ready_pose: tuple[float, float, float],
-) -> Target:
-    """x_norm/y_norm/pinch_norm/rotation_rad are already-smoothed.
-
-    While POSITION_LOCKED, x/y/z hold at ready_pose regardless of hand
-    position - only rotation (-> roll, i.e. joint6) and the gripper move.
-    """
-    if POSITION_LOCKED:
-        tx, ty, tz = ready_pose
-    else:
-        tx = ROBOT_X_FIXED
-        ty = _lerp(1.0 - y_norm if INVERT_Y_AXIS else y_norm, *ROBOT_Y_RANGE)
-        tz = _lerp(1.0 - x_norm if INVERT_Z_AXIS else x_norm, *ROBOT_Z_RANGE)
-
-    tg = _lerp(pinch_norm, GRIPPER_CLOSED, GRIPPER_OPEN)
-    r = -rotation_rad if INVERT_ROTATION else rotation_rad
-    troll = float(max(ROTATION_RANGE[0], min(ROTATION_RANGE[1], r)))
-
-    return Target(x=tx, y=ty, z=tz, gripper=tg, roll=troll)
+def hand_to_lateral(x_norm: float) -> float:
+    """x_norm is already-smoothed. Maps 1:1 across BOX_Z (left edge ->
+    BOX_Z_RANGE[0], right edge -> BOX_Z_RANGE[1])."""
+    t = (1.0 - x_norm) if INVERT_LATERAL else x_norm
+    return _lerp(t, *BOX_Z_RANGE)
 
 
-def hand_to_joint1(x_norm: float) -> float:
-    """x_norm is already-smoothed. Screen center (0.5) -> 0 ("zero'd")."""
-    centered = x_norm - 0.5  # -0.5 (left edge) .. +0.5 (right edge)
-    val = centered * 2.0 * JOINT1_RANGE[1]
-    if INVERT_JOINT1:
-        val = -val
-    return float(max(JOINT1_RANGE[0], min(JOINT1_RANGE[1], val)))
+def hand_to_height_and_tilt(y_norm: float) -> tuple[float, float]:
+    """y_norm is already-smoothed. Maps 1:1 across BOX_Y (top of frame ->
+    BOX_Y_RANGE[1], bottom -> BOX_Y_RANGE[0]). Tilt is 0 at the top of the
+    range and ramps to MAX_TILT_PITCH at the bottom - "reach down for
+    something on a table" - regardless of how the box has been resized."""
+    # image y_norm=0 is the TOP of frame, so t=1 (highest) there by default.
+    t = y_norm if INVERT_HEIGHT else (1.0 - y_norm)  # 1 = top = highest
+    height = _lerp(t, *BOX_Y_RANGE)
+    pitch = MAX_TILT_PITCH * (1.0 - t)  # 0 at top, MAX_TILT_PITCH at bottom
+    if INVERT_TILT:
+        pitch = -pitch
+    return height, pitch
+
+
+def hand_scale_to_forward(hand_scale: float) -> float:
+    """hand_scale is already-smoothed. Maps 1:1 across BOX_X between the
+    HAND_SCALE_NEAR/FAR calibration points (bigger/closer hand -> more
+    forward reach, unless INVERT_DEPTH)."""
+    span = HAND_SCALE_NEAR - HAND_SCALE_FAR
+    t = (hand_scale - HAND_SCALE_FAR) / span if span else 0.0
+    t = max(0.0, min(1.0, t))
+    if INVERT_DEPTH:
+        t = 1.0 - t
+    return _lerp(t, *BOX_X_RANGE)
 
 
 def joint1_to_joint5(joint1_val: float) -> float:
-    """Driven off joint1, clamped to joint5's own real limit, so the end
-    effector's orientation stays planar as the base (joint1) swings.
-    INVERT_JOINT5 picks which sign relationship actually cancels the yaw
-    for this arm's kinematics - independent of INVERT_JOINT1."""
+    """Given the joint1 angle the Cartesian IK solve actually landed on
+    (read back after the fact - see robot_control.update_arm_target()),
+    returns joint5's target, clamped to joint5's own real limit, so the end
+    effector's orientation stays planar as the base swings. INVERT_JOINT5
+    picks which sign relationship actually cancels the yaw for this arm."""
     v = joint1_val if INVERT_JOINT5 else -joint1_val
     return float(max(JOINT5_LIMIT[0], min(JOINT5_LIMIT[1], v)))
+
+
+def hand_to_joint6(rotation_rad: float) -> float:
+    """rotation_rad is already-smoothed in-plane wrist-twist angle."""
+    r = -rotation_rad if INVERT_ROTATION else rotation_rad
+    return float(max(ROTATION_RANGE[0], min(ROTATION_RANGE[1], r)))
+
+
+def hand_to_gripper(pinch_norm: float) -> float:
+    return _lerp(pinch_norm, GRIPPER_CLOSED, GRIPPER_OPEN)
 
 
 def in_lock_zone(x_norm: float, y_norm: float) -> bool:

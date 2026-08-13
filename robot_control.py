@@ -1,16 +1,21 @@
 """Thin wrapper around Seeed's reBotArm_control_py library.
 
-Handles connect / enable / disable / e-stop and forwards Cartesian +
-gripper targets to the arm's built-in IK controller (RebotArmEndPose).
+Handles connect / disable / e-stop, and forwards targets to the arm's
+built-in IK controller (RebotArmEndPose) via two complementary paths:
+  - update_joint_targets(): direct per-joint MIT targets (e.g. joint6)
+  - update_arm_target(): full Cartesian IK (forward/lateral/height/tilt -
+    joints 1-4), with joint5/6 overridden on top in the correct order -
+    see its docstring
 
 The arm's control loop runs in its own background thread once started
 (see reBotArm_control_py/controllers/rebotarm_endpose_controller.py) -
-update_target() just writes the next setpoint, it never blocks on CAN I/O.
+neither path blocks on CAN I/O, they just write the next setpoint(s).
 """
 from __future__ import annotations
 
 import sys
 import threading
+import time
 from pathlib import Path
 
 # --- make Seeed's third-party control library importable -------------------
@@ -34,6 +39,8 @@ from reBotArm_control_py.kinematics import compute_fk, load_robot_model  # noqa:
 
 import numpy as np  # noqa: E402
 
+from mapping import joint1_to_joint5  # noqa: E402
+
 
 # 0-based indices into the 6-element arm joint array / _q_target.
 JOINT1_IDX, JOINT5_IDX, JOINT6_IDX = 0, 4, 5
@@ -53,8 +60,10 @@ def compute_ready_pose(
 class RobotHandle:
     """Enable/disable/e-stop + Cartesian target forwarding for the arm."""
 
-    # Max allowed change in the *requested* target per update_target() call.
-    # move_to_ik() is instantaneous (no trajectory smoothing of its own) and
+    # Max allowed change in the *requested* target per update call (both
+    # update_joint_targets() and update_arm_target() use this for whichever
+    # joints/params they touch). move_to_ik() is instantaneous (no
+    # trajectory smoothing of its own) and
     # solve_ik() seeds from the arm's true current joint state each time, so
     # streaming it continuously at camera frame rate with un-clamped targets
     # means: every so often a call fails to converge (target silently
@@ -84,18 +93,40 @@ class RobotHandle:
         self.last_error: str | None = None
         self.ready_pose = compute_ready_pose(ready_forward_offset, ready_raise_offset)
         self._last_xyz: tuple[float, float, float] | None = None
-        self._last_roll: float | None = None
+        self._last_pitch: float | None = None
         self._last_joint_targets: dict[int, float] = {}
 
     # -- lifecycle ------------------------------------------------------
+    def clear_errors(self) -> bool:
+        """Clear any latched motor fault on every joint - the SDK-level
+        equivalent of the power-cycle that's otherwise been needed to
+        recover a joint (seen on 3/4) that goes unresponsive after an
+        E-STOP. Safe to call whether or not a fault is actually present;
+        enable() always does this first now so a normal ENABLE click
+        recovers on its own instead of needing a restart."""
+        try:
+            if self._rebotarm is None:
+                self._rebotarm = RebotArm()
+            self._rebotarm.connect()  # idempotent; ensures motors are registered
+            for m in self._rebotarm._motor_map.values():
+                try:
+                    m.clear_error()
+                except Exception as e:  # noqa: BLE001
+                    print(f"[clear_errors] {e}")
+            time.sleep(0.1)  # let the firmware settle before we try to enable
+            return True
+        except Exception as e:  # noqa: BLE001
+            self.last_error = f"{type(e).__name__}: {e}"
+            return False
+
     def enable(self) -> bool:
-        """Connect (if needed) and enable motors. Safe to call repeatedly."""
+        """Connect (if needed), clear any latched faults, and enable
+        motors. Safe to call repeatedly."""
         with self._lock:
             if self.connected:
                 return True
             try:
-                if self._rebotarm is None:
-                    self._rebotarm = RebotArm()
+                self.clear_errors()
                 if self._ctrl is None:
                     self._ctrl = RebotArmEndPose(
                         self._rebotarm, arm_control_mode=self._arm_control_mode
@@ -123,11 +154,13 @@ class RobotHandle:
         # after unlocking is a small step from the ready pose, not an
         # unclamped jump straight to wherever the hand happens to be.
         self._last_xyz = (x, y, z)
-        self._last_roll = 0.0  # ready pose orientation is rpy=(0,0,0)
-        # Same anchor for the direct joint-space path (joint1/5/6 - see
-        # update_joint_targets): the ready pose's own IK solution keeps the
-        # base/wrist joints at ~0, so 0.0 is a good, safe first-step anchor.
-        self._last_joint_targets = {JOINT1_IDX: 0.0, JOINT5_IDX: 0.0, JOINT6_IDX: 0.0}
+        self._last_pitch = 0.0  # ready pose orientation is rpy=(0,0,0)
+        # Same anchor for the directly-overridden joints (5/6 - see
+        # update_arm_target): the ready pose's own IK solution keeps the
+        # wrist joints at ~0, so 0.0 is a good, safe first-step anchor.
+        # (joint1 isn't in here - it's no longer directly commanded, see
+        # update_arm_target's docstring.)
+        self._last_joint_targets = {JOINT5_IDX: 0.0, JOINT6_IDX: 0.0}
         return self._ctrl.move_to_traj(x=x, y=y, z=z, duration=duration)
 
     def zero(self) -> bool:
@@ -182,37 +215,17 @@ class RobotHandle:
             self.connected = False
 
     # -- runtime ----------------------------------------------------------
-    def update_target(
-        self, x: float, y: float, z: float, gripper: float,
-        roll: float = 0.0, pitch: float = 0.0, yaw: float = 0.0,
-    ) -> bool:
-        """Push a new end-effector target. No-op (returns False) if disabled.
-
-        The requested (x, y, z) and roll are each clamped to MAX_STEP_M /
-        MAX_ROT_STEP_RAD from the last values *we asked for* (not the arm's
-        actual position - see class docstring note above) before being
-        handed to move_to_ik()."""
-        if not self.connected or self._ctrl is None:
-            return False
-
-        if self._last_xyz is not None:
-            lx, ly, lz = self._last_xyz
-            dx, dy, dz = x - lx, y - ly, z - lz
-            dist = (dx * dx + dy * dy + dz * dz) ** 0.5
-            if dist > self.MAX_STEP_M:
-                scale = self.MAX_STEP_M / dist
-                x, y, z = lx + dx * scale, ly + dy * scale, lz + dz * scale
-        self._last_xyz = (x, y, z)
-
-        if self._last_roll is not None:
-            droll = roll - self._last_roll
-            if abs(droll) > self.MAX_ROT_STEP_RAD:
-                roll = self._last_roll + self.MAX_ROT_STEP_RAD * (1 if droll > 0 else -1)
-        self._last_roll = roll
-
-        ok = self._ctrl.move_to_ik(x=x, y=y, z=z, roll=roll, pitch=pitch, yaw=yaw)
-        self._ctrl.set_gripper_target(gripper)
-        return ok
+    def _clamp_and_set_joint(self, idx: int, val: float) -> None:
+        """Step-clamp a single joint against its own last commanded value,
+        then write it straight into the MIT target array. Shared by
+        update_joint_targets() and update_arm_target()."""
+        prev = self._last_joint_targets.get(idx)
+        if prev is not None:
+            d = val - prev
+            if abs(d) > self.MAX_ROT_STEP_RAD:
+                val = prev + self.MAX_ROT_STEP_RAD * (1 if d > 0 else -1)
+        self._last_joint_targets[idx] = val
+        self._ctrl._q_target[idx] = val
 
     def update_joint_targets(self, overrides: dict[int, float], gripper: float) -> bool:
         """Directly set specific joints' MIT targets, bypassing Cartesian IK.
@@ -231,22 +244,74 @@ class RobotHandle:
 
         Only the given joint indices are touched; any joint not in
         `overrides` keeps whatever value it was last driven to (e.g. the
-        ready pose's solved values for joints not yet wired up). Each given
-        joint is step-clamped the same way Cartesian updates are, and for
-        the same reason - see MAX_ROT_STEP_RAD / class docstring.
+        ready pose's solved values for joints not yet wired up).
         """
         if not self.connected or self._ctrl is None:
             return False
         for idx, val in overrides.items():
-            prev = self._last_joint_targets.get(idx)
-            if prev is not None:
-                d = val - prev
-                if abs(d) > self.MAX_ROT_STEP_RAD:
-                    val = prev + self.MAX_ROT_STEP_RAD * (1 if d > 0 else -1)
-            self._last_joint_targets[idx] = val
-            self._ctrl._q_target[idx] = val
+            self._clamp_and_set_joint(idx, val)
         self._ctrl.set_gripper_target(gripper)
         return True
+
+    def update_arm_target(
+        self, forward_x: float, lateral_y: float, height_z: float,
+        pitch: float, joint6: float, gripper: float,
+    ) -> bool:
+        """Combined update for the full current mapping: (forward_x,
+        lateral_y, height_z, pitch) are a genuine Cartesian target - whole-
+        arm IK solves it, which naturally includes finding whatever joint1
+        angle points the arm at the requested lateral position (we don't
+        compute or command joint1 ourselves anymore; letting IK own it is
+        simpler and more correct now that lateral is a real Cartesian input
+        rather than a hand-derived angle).
+
+        joint5 and joint6 are then overridden on top of that solve, same
+        "IK just rewrote the whole 6-joint array, so this must happen
+        after" reasoning as update_joint_targets() explains. joint5's
+        target is computed from the joint1 angle IK actually landed on
+        (read back from the target array, not re-derived), so it stays
+        planar regardless of what lateral position was requested.
+        """
+        if not self.connected or self._ctrl is None:
+            return False
+
+        x, y, z = forward_x, lateral_y, height_z
+        if self._last_xyz is not None:
+            lx, ly, lz = self._last_xyz
+            dx, dy, dz = x - lx, y - ly, z - lz
+            dist = (dx * dx + dy * dy + dz * dz) ** 0.5
+            if dist > self.MAX_STEP_M:
+                scale = self.MAX_STEP_M / dist
+                x, y, z = lx + dx * scale, ly + dy * scale, lz + dz * scale
+
+        if self._last_pitch is not None:
+            dpitch = pitch - self._last_pitch
+            if abs(dpitch) > self.MAX_ROT_STEP_RAD:
+                pitch = self._last_pitch + self.MAX_ROT_STEP_RAD * (1 if dpitch > 0 else -1)
+
+        ok = self._ctrl.move_to_ik(x=x, y=y, z=z, roll=0.0, pitch=pitch, yaw=0.0)
+        # Only commit the step-clamp's reference point on a successful
+        # solve. With the box now reaching into much more marginal
+        # territory (near-floor, extended forward), move_to_ik() fails to
+        # converge far more often - and it leaves the arm's actual target
+        # untouched on failure (see the vendor's move_to_ik source), but if
+        # we kept advancing _last_xyz/_last_pitch anyway, our own bookkeeping
+        # would silently drift away from where the arm really is during a
+        # failure streak. The *next* successful solve would then look like
+        # a small step to us but be a big real jump to the arm - the same
+        # failure mode as the original "freak out," just re-triggered by
+        # the wider ranges finding unreachable territory more often.
+        if ok:
+            self._last_xyz = (x, y, z)
+            self._last_pitch = pitch
+
+        joint1_solved = float(self._ctrl._q_target[JOINT1_IDX])
+        joint5 = joint1_to_joint5(joint1_solved)
+        self._clamp_and_set_joint(JOINT5_IDX, joint5)
+        self._clamp_and_set_joint(JOINT6_IDX, joint6)
+
+        self._ctrl.set_gripper_target(gripper)
+        return ok
 
     def current_pose(self):
         """Return (q_joints, ) best-effort; None if not connected."""

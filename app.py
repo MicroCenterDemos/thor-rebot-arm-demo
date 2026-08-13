@@ -6,8 +6,17 @@ Flow:
   READY    --[right hand held in the green zone for 3s straight]--> TRACKING
   TRACKING --[hand lost, or moves too fast]--> back to READY (re-arm the gate)
 
-While TRACKING, palm position drives the arm's Y/Z (forward reach X fixed)
-and the thumb-index pinch drives the gripper.
+While TRACKING, the hand maps 1:1 onto an adjustable workspace box (drag its
+edges via the box icon, upper right):
+  - hand X (mirrored)      -> lateral position within the box
+  - hand Y                 -> height within the box; the bottom also tilts
+                               the end effector forward, like reaching down
+                               for something on a table
+  - hand size (depth proxy) -> forward reach within the box
+  - hand rotation           -> joint6 (wrist roll, not part of the box)
+  - thumb-index pinch       -> gripper
+joint1 (base yaw) and joint5 (kept planar) are solved/derived automatically
+from the above - see robot_control.update_arm_target().
 
 Run:
     conda activate handteleop
@@ -17,9 +26,10 @@ Safety notes (read before pressing ENABLE on real hardware):
   - ENABLE drives the arm through joint-zero on its way to the ready pose
     (vendor control loop behavior) - make sure the arm starts near home and
     clear of obstacles.
-  - Y/Z workspace bounds, the ready-pose offsets, the rapid-motion threshold,
-    and the gripper open/close range in mapping.py are untuned placeholders -
-    verify them before trusting this near people or objects.
+  - The per-joint/height/tilt ranges, the ready-pose offsets, the
+    rapid-motion threshold, and the gripper open/close range in mapping.py
+    are untuned placeholders - verify them before trusting this near people
+    or objects.
   - E-STOP (button, or the space bar) cuts torque immediately, with no
     homing motion. DISABLE is the polite version: it ramps home first.
 """
@@ -32,9 +42,13 @@ import time
 import cv2
 
 import mapping
+from box_editor import BoxEditor
 from hand_tracking import HandTracker, draw_engage_guide, draw_landmarks
-from mapping import EmaSmoother, hand_to_target, hand_to_joint1, joint1_to_joint5
-from robot_control import RobotHandle, JOINT1_IDX, JOINT5_IDX, JOINT6_IDX
+from mapping import (
+    EmaSmoother, hand_scale_to_forward, hand_to_gripper,
+    hand_to_height_and_tilt, hand_to_joint6, hand_to_lateral,
+)
+from robot_control import RobotHandle
 from settings_panel import SettingsPanel
 
 WINDOW = "reBot Arm - Hand Teleop"
@@ -94,23 +108,34 @@ class App:
             ready_forward_offset=mapping.READY_FORWARD_OFFSET,
             ready_raise_offset=mapping.READY_RAISE_OFFSET,
         )
+        # mapping.py has no hardware/URDF access, so the box starts centered
+        # on the arm's *real* ready pose only once we know it.
+        mapping.init_box_defaults(self.robot.ready_pose)
 
         # engage-gate state
         self.engaged = False
         self.lock_started: float | None = None
         self.prev_xy: tuple[float, float] | None = None
         self.prev_t: float | None = None
-        self._j1 = 0.0
-        self._j5 = 0.0
+        self._fwd = 0.0
+        self._lat = 0.0
+        self._hgt = 0.0
+        self._pitch = 0.0
+        self._j6 = 0.0
+        self._grip = 0.0
+        self._reached = True
 
         self.pending_action: str | None = None
         self.settings = SettingsPanel(FRAME_W, FRAME_H)
+        self.box_editor = BoxEditor(FRAME_W, FRAME_H)
         cv2.namedWindow(WINDOW)
         cv2.setMouseCallback(WINDOW, self._on_mouse)
 
     def _on_mouse(self, event, x, y, flags, userdata) -> None:
         if self.settings.handle_mouse(event, x, y):
             return  # gear/panel consumed this event
+        if self.box_editor.handle_mouse(event, x, y):
+            return  # box icon/panel consumed this event
         if event != cv2.EVENT_LBUTTONDOWN:
             return
         for name, box in BUTTONS.items():
@@ -122,8 +147,13 @@ class App:
         self.lock_started = None
         self.prev_xy = None
         self.prev_t = None
-        self._j1 = 0.0
-        self._j5 = 0.0
+        self._fwd = 0.0
+        self._lat = 0.0
+        self._hgt = 0.0
+        self._pitch = 0.0
+        self._j6 = 0.0
+        self._grip = 0.0
+        self._reached = True
         self.smoother.reset()
 
     def _return_to_ready(self) -> None:
@@ -131,10 +161,11 @@ class App:
         self._reset_gate()
 
     # -- per-frame engage-gate / tracking logic --------------------------
-    def _update_control(self, obs, now: float):
-        """Returns a Target (or None) for HUD display purposes."""
+    def _update_control(self, obs, now: float) -> bool:
+        """Returns True if a fresh tracking update was applied this frame
+        (values are stashed on self._fwd/_lat/_hgt/_pitch/_j6/_grip for the HUD)."""
         if not self.robot.connected:
-            return None
+            return False
 
         if not self.engaged:
             in_zone = (
@@ -152,30 +183,34 @@ class App:
                     self.prev_xy = None
             else:
                 self.lock_started = None
-            return None
+            return False
 
         # -- engaged: following the hand --
         if not (obs.present and obs.matches_target):
             self._return_to_ready()
-            return None
+            return False
 
-        x, y, p, rot = self.smoother.update(*obs.palm_xy_norm, obs.pinch_norm, obs.rotation_rad)
+        x, y, p, rot, scale = self.smoother.update(
+            *obs.palm_xy_norm, obs.pinch_norm, obs.rotation_rad, obs.hand_scale
+        )
         if self.prev_xy is not None and self.prev_t is not None:
             speed = mapping.hand_speed(self.prev_xy, (x, y), now - self.prev_t)
             if speed > mapping.RAPID_MOVE_THRESHOLD:
                 self._return_to_ready()
-                return None
+                return False
         self.prev_xy, self.prev_t = (x, y), now
 
-        target = hand_to_target(x, y, p, rot, self.robot.ready_pose)
-        j1 = hand_to_joint1(x)
-        j5 = joint1_to_joint5(j1)
-        self.robot.update_joint_targets(
-            {JOINT1_IDX: j1, JOINT5_IDX: j5, JOINT6_IDX: target.roll},
-            gripper=target.gripper,
-        )
-        self._j1, self._j5 = j1, j5  # stashed for HUD only
-        return target
+        fwd = hand_scale_to_forward(scale)
+        lat = hand_to_lateral(x)
+        hgt, pitch = hand_to_height_and_tilt(y)
+        j6 = hand_to_joint6(rot)
+        grip = hand_to_gripper(p)
+        reached = self.robot.update_arm_target(fwd, lat, hgt, pitch, j6, grip)
+
+        self._fwd, self._lat, self._hgt = fwd, lat, hgt  # stashed for HUD only
+        self._pitch, self._j6, self._grip = pitch, j6, grip
+        self._reached = reached
+        return True
 
     def _draw_gate_guide(self, frame, obs, now: float) -> None:
         if not self.robot.connected or self.engaged:
@@ -214,7 +249,7 @@ class App:
             return "READY (hold still to unlock...)"
         return f"READY (put {self.settings.want_handedness.lower()} hand in the circle)"
 
-    def _draw_hud(self, frame, obs, target, fps: float) -> None:
+    def _draw_hud(self, frame, obs, has_target: bool, fps: float) -> None:
         if obs.present:
             tag = "OK" if obs.matches_target else "WRONG HAND"
             hand_str = f"YES ({obs.handedness} {obs.handedness_score:.2f}) [{tag}]"
@@ -225,10 +260,13 @@ class App:
             f"state: {self._state_str()}"
             + (f"   ERROR: {self.robot.last_error}" if self.robot.last_error else ""),
         ]
-        if target is not None:
+        if has_target:
+            m2in = lambda m: m / 0.0254  # noqa: E731 - matches box_editor.py's units
+            reach_tag = "" if self._reached else "  [TARGET UNREACHABLE]"
             lines.append(
-                f"joint1={self._j1:+.3f} joint5={self._j5:+.3f} joint6={target.roll:+.3f} "
-                f"grip={target.gripper:+.3f} rad  [xyz not driven]"
+                f"fwd={m2in(self._fwd):+.1f}in lat={m2in(self._lat):+.1f}in "
+                f"hgt={m2in(self._hgt):+.1f}in pitch={self._pitch:+.3f} "
+                f"joint6={self._j6:+.3f} grip={self._grip:+.3f}{reach_tag}"
             )
         for i, text in enumerate(lines):
             y = FRAME_H - 15 - (len(lines) - 1 - i) * 22
@@ -271,12 +309,13 @@ class App:
                 fps = 1.0 / max(now - t_last, 1e-6)
                 t_last = now
 
-                target = self._update_control(obs, now)
+                has_target = self._update_control(obs, now)
                 self._draw_gate_guide(frame, obs, now)
 
                 self._draw_buttons(frame)
-                self._draw_hud(frame, obs, target, fps)
+                self._draw_hud(frame, obs, has_target, fps)
                 self.settings.draw(frame)
+                self.box_editor.draw(frame)
                 cv2.imshow(WINDOW, frame)
 
                 self._handle_action()

@@ -29,7 +29,9 @@ PANEL_TOP_PAD = 34  # room for the title before the first row
 PANEL_BOTTOM_PAD = 14
 
 TOGGLE_ROWS = [
-    ("Invert Joint 1", "INVERT_JOINT1"),
+    ("Invert Lateral", "INVERT_LATERAL"),
+    ("Invert Height", "INVERT_HEIGHT"),
+    ("Invert Depth", "INVERT_DEPTH"),
     ("Invert Joint 5", "INVERT_JOINT5"),
     ("Invert Joint 6", "INVERT_ROTATION"),
 ]

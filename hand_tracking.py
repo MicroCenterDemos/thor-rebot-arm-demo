@@ -39,6 +39,7 @@ class HandObservation:
     palm_xy_norm: tuple[float, float] = (0.5, 0.5)  # (x, y) in [0,1], image space
     pinch_norm: float = 0.0                          # 0 = pinched shut, 1 = fully open
     rotation_rad: float = 0.0                        # in-plane wrist twist; 0 = fingers pointing straight up
+    hand_scale: float = 0.0                          # wrist-to-middle-knuckle norm. dist; depth proxy (bigger = closer)
     landmarks_px: list[tuple[int, int]] | None = None
     handedness: str = ""
     handedness_score: float = 0.0
@@ -107,6 +108,7 @@ class HandTracker:
             palm_xy_norm=(palm.x, palm.y),
             pinch_norm=pinch_norm,
             rotation_rad=rotation_rad,
+            hand_scale=hand_scale,
             landmarks_px=px,
             handedness=handedness,
             handedness_score=handedness_score,
