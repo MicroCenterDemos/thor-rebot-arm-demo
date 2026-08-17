@@ -49,15 +49,31 @@ homing. **ZERO** re-calibrates every joint's zero reference to wherever
 it's *physically* sitting right now — only press it once you've manually
 verified the arm is at its true mechanical home; disabled while the arm is
 enabled. Closing the window or pressing `q` disables the arm before exiting.
+Press `f` to toggle fullscreen. The window can also be dragged/resized
+manually; either way, every button/icon/panel/font redraws at the window's
+actual current size (tracked every frame via `cv2.getWindowImageRect`), so
+nothing blurs or stretches - a letterbox margin (if the camera's aspect
+ratio doesn't exactly match the window's) gets the same caution-tape
+pattern as the border instead of a bare gap.
 
 **Settings panel**: click the gear icon (upper right) for a right/left hand
 selector, invert toggles (lateral/height/depth/joint5/joint6), and a
 gripper-open slider. **Box editor**: click the cube icon (left of the gear)
 to see the workspace box and drag any of its 6 faces to resize that bound,
-with the live value **in inches** shown next to each handle (internally
-still meters everywhere else - `mapping.py`, the robot API, etc. - this is
-just a display convenience). Both mutate `mapping.py` values live; neither
-is persisted across restarts.
+with the live value **in inches** shown next to each handle - "Fwd/Height/
+Lateral Max/Min: N.Nin" (internally still meters everywhere else -
+`mapping.py`, the robot API, etc. - this is just a display convenience).
+Both mutate `mapping.py` values live and reset to its defaults on the next
+run - **unless saved as a preset** (below). Only one of settings/box-editor/
+presets is ever open at a time - opening one closes whichever else was open.
+
+**Presets**: click the floppy-disk icon (left of the cube icon) for up to 3
+named slots capturing the current box bounds + all invert flags + the
+gripper-open value. Click a slot's name to type a new one (Enter to
+confirm, Esc to cancel), **Save** to capture the current live settings into
+that slot, **Load** to apply a slot's saved settings back. Unlike the
+settings/box panels' live edits, presets *are* persisted - to `presets.json`
+next to this file (gitignored) - so they survive between runs.
 
 The arm sits on a 5" platform, so height (`BOX_Y`) is allowed to go
 negative down to -5in (`BOX_Y_ABS_LIMIT` in `mapping.py`) to reach the
@@ -113,6 +129,9 @@ than this addresses.
 | `robot_control.py` | wraps Seeed's `reBotArm_control_py`: enable/disable/e-stop/zero/clear-faults, and the combined Cartesian-IK + joint5/6-override `update_arm_target()` |
 | `settings_panel.py` | gear-icon overlay: hand selector, invert toggles, gripper slider |
 | `box_editor.py` | cube-icon overlay: draggable isometric workspace-box editor |
+| `presets.py` | floppy-icon overlay: named save/load slots for box bounds + inversions, persisted to `presets.json` |
+| `ui_layout.py` | shared caution-border/safe-margin constants so app.py + the three panel overlays agree on how much edge space the border eats up |
+| `display_utils.py` | `xrandr`-based screen resolution detection, used to size the camera capture request |
 | `CAN_SETUP.md` | CAN bus startup checklist + troubleshooting (read this before `app.py` if motors don't respond) |
 | `diagnostics/diagnose_joint4.py` | isolated single-joint torque test |
 | `models/hand_landmarker.task` | MediaPipe hand landmark model bundle |

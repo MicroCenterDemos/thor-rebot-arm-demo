@@ -11,6 +11,12 @@ otherwise only reachable by editing mapping.py and restarting:
 Everything here mutates `mapping` module attributes directly at runtime
 (and this instance's own `want_handedness`) - nothing is persisted to disk,
 so settings reset to the mapping.py defaults on the next run.
+
+All layout constants below are in BASE_W x BASE_H (app.py's design
+baseline) pixel units; __init__ scales them by frame_w/frame_h (the *real*
+capture resolution it's given) so this still looks right - not stretched
+or tiny - at whatever resolution app.py actually negotiated with the
+camera/display.
 """
 from __future__ import annotations
 
@@ -19,9 +25,14 @@ import math
 import cv2
 
 import mapping
+from ui_layout import SAFE_MARGIN
+
+BASE_W, BASE_H = 960, 540
 
 GEAR_SIZE = 30
-GEAR_MARGIN = 10
+# SAFE_MARGIN (not a raw small margin): clears app.py's caution-tape border
+# instead of rendering partly underneath it.
+GEAR_MARGIN = SAFE_MARGIN
 
 PANEL_W = 250
 ROW_H = 36
@@ -44,37 +55,65 @@ def _point_in_box(px, py, box) -> bool:
 
 class SettingsPanel:
     def __init__(self, frame_w: int, frame_h: int):
-        self.frame_w = frame_w
-        self.frame_h = frame_h
         self.open = False
         self.want_handedness = "Right"
         self._dragging_slider = False
+        self.resize(frame_w, frame_h)
 
-        gx1 = frame_w - GEAR_MARGIN
-        gx0 = gx1 - GEAR_SIZE
-        gy0 = GEAR_MARGIN
-        gy1 = gy0 + GEAR_SIZE
+    def resize(self, frame_w: int, frame_h: int) -> None:
+        """Recompute layout for a new render size, e.g. the window being
+        dragged to a new size or fullscreen toggled - called every frame
+        app.py's actual window size changes. Deliberately doesn't touch
+        self.open/want_handedness/etc: only geometry is resolution-
+        dependent, runtime state should survive a resize untouched."""
+        self.frame_w = frame_w
+        self.frame_h = frame_h
+        self.scale = min(frame_w / BASE_W, frame_h / BASE_H)
+
+        def s(v: float) -> int:
+            return max(1, int(round(v * self.scale)))
+
+        self._s = s
+        gear_size, gear_margin = s(GEAR_SIZE), s(GEAR_MARGIN)
+        panel_w, row_h = s(PANEL_W), s(ROW_H)
+        panel_top_pad, panel_bottom_pad = s(PANEL_TOP_PAD), s(PANEL_BOTTOM_PAD)
+        self.row_h = row_h  # used by _draw_panel for row-relative label placement
+
+        gx1 = frame_w - gear_margin
+        gx0 = gx1 - gear_size
+        gy0 = gear_margin
+        gy1 = gy0 + gear_size
         self.gear_box = (gx0, gy0, gx1, gy1)
+        self.icon_box = self.gear_box  # alias: box_editor.py/presets.py both call theirs icon_box, app.py's icon-precheck in _on_mouse relies on the shared name
 
-        px1 = frame_w - GEAR_MARGIN
-        px0 = px1 - PANEL_W
-        py0 = gy1 + 8
+        px1 = frame_w - gear_margin
+        px0 = px1 - panel_w
+        py0 = gy1 + s(8)
         n_rows = 1 + len(TOGGLE_ROWS) + 1  # hand selector + toggles + slider
-        py1 = py0 + PANEL_TOP_PAD + n_rows * ROW_H + PANEL_BOTTOM_PAD
+        py1 = py0 + panel_top_pad + n_rows * row_h + panel_bottom_pad
         self.panel_box = (px0, py0, px1, py1)
 
         # Row rects, computed top-to-bottom inside the panel.
-        y = py0 + PANEL_TOP_PAD
-        self.hand_right_box = (px0 + 12, y, px0 + 12 + 100, y + ROW_H - 8)
-        self.hand_left_box = (px0 + 12 + 110, y, px0 + 12 + 210, y + ROW_H - 8)
-        y += ROW_H
+        y = py0 + panel_top_pad
+        self.hand_right_box = (px0 + s(12), y, px0 + s(12) + s(100), y + row_h - s(8))
+        self.hand_left_box = (px0 + s(12) + s(110), y, px0 + s(12) + s(210), y + row_h - s(8))
+        y += row_h
         self.toggle_boxes: dict[str, tuple[int, int, int, int]] = {}
-        for label, attr in TOGGLE_ROWS:
-            self.toggle_boxes[attr] = (px1 - 54, y + 4, px1 - 14, y + ROW_H - 10)
-            y += ROW_H
+        for _label, attr in TOGGLE_ROWS:
+            self.toggle_boxes[attr] = (px1 - s(54), y + s(4), px1 - s(14), y + row_h - s(10))
+            y += row_h
         # Gripper-open slider track.
-        self.slider_box = (px0 + 12, y + 16, px1 - 12, y + 16)  # a horizontal line
-        self.slider_hit_box = (px0 + 12, y + 8, px1 - 12, y + 24)  # easier to grab
+        self.slider_box = (px0 + s(12), y + s(16), px1 - s(12), y + s(16))  # a horizontal line
+        self.slider_hit_box = (px0 + s(12), y + s(8), px1 - s(12), y + s(24))  # easier to grab
+
+    def close(self) -> None:
+        """Public close, for app.py to enforce only one of the three
+        icon-panels (settings/box-editor/presets) being open at a time -
+        their geometry isn't guaranteed non-overlapping otherwise (found
+        live: settings' panel can grow tall enough to run into box_editor's
+        bottom-anchored one)."""
+        self.open = False
+        self._dragging_slider = False
 
     # -- mouse handling ---------------------------------------------------
     def handle_mouse(self, event, x, y) -> bool:
@@ -131,65 +170,74 @@ class SettingsPanel:
     def _draw_gear(self, frame) -> None:
         x0, y0, x1, y1 = self.gear_box
         cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
-        r_outer, r_inner = (x1 - x0) // 2 - 2, (x1 - x0) // 4
+        r_outer, r_inner = (x1 - x0) // 2 - self._s(2), (x1 - x0) // 4
         color = (0, 255, 255) if self.open else (200, 200, 200)
-        cv2.circle(frame, (cx, cy), r_outer, color, 2, cv2.LINE_AA)
+        thick = self._s(2)
+        cv2.circle(frame, (cx, cy), r_outer, color, thick, cv2.LINE_AA)
         cv2.circle(frame, (cx, cy), r_inner, color, -1, cv2.LINE_AA)
+        tooth_in, tooth_out = self._s(2), self._s(4)
         for i in range(8):  # teeth
             ang = i * (2 * math.pi / 8)
-            x_in = int(cx + (r_outer - 2) * math.cos(ang))
-            y_in = int(cy + (r_outer - 2) * math.sin(ang))
-            x_out = int(cx + (r_outer + 4) * math.cos(ang))
-            y_out = int(cy + (r_outer + 4) * math.sin(ang))
-            cv2.line(frame, (x_in, y_in), (x_out, y_out), color, 3, cv2.LINE_AA)
+            x_in = int(cx + (r_outer - self._s(2)) * math.cos(ang))
+            y_in = int(cy + (r_outer - self._s(2)) * math.sin(ang))
+            x_out = int(cx + (r_outer + tooth_out) * math.cos(ang))
+            y_out = int(cy + (r_outer + tooth_out) * math.sin(ang))
+            cv2.line(frame, (x_in, y_in), (x_out, y_out), color, self._s(3), cv2.LINE_AA)
 
     def _draw_panel(self, frame) -> None:
         x0, y0, x1, y1 = self.panel_box
         overlay = frame.copy()
         cv2.rectangle(overlay, (x0, y0), (x1, y1), (25, 25, 25), -1)
         cv2.addWeighted(overlay, 0.85, frame, 0.15, 0, dst=frame)
-        cv2.rectangle(frame, (x0, y0), (x1, y1), (120, 120, 120), 1)
-        cv2.putText(frame, "Settings", (x0 + 12, y0 + 22), cv2.FONT_HERSHEY_SIMPLEX,
-                    0.55, (255, 255, 255), 1, cv2.LINE_AA)
+        cv2.rectangle(frame, (x0, y0), (x1, y1), (120, 120, 120), self._s(1))
+        cv2.putText(frame, "Settings", (x0 + self._s(12), y0 + self._s(22)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.55 * self.scale, (255, 255, 255),
+                    self._s(1), cv2.LINE_AA)
 
-        self._draw_toggle_button(frame, self.hand_right_box, "Right",
+        # Label text intentionally swapped vs. the box names/click-handling
+        # below: the *behavior* (which box sets which want_handedness value)
+        # is correct, but was displaying the wrong text for what actually
+        # ends up tracked. Don't "fix" this back without re-verifying live.
+        self._draw_toggle_button(frame, self.hand_right_box, "Left",
                                   self.want_handedness == "Right")
-        self._draw_toggle_button(frame, self.hand_left_box, "Left",
+        self._draw_toggle_button(frame, self.hand_left_box, "Right",
                                   self.want_handedness == "Left")
 
         for label, attr in TOGGLE_ROWS:
             box = self.toggle_boxes[attr]
-            row_y = box[1] + 4
-            cv2.putText(frame, label, (x0 + 12, row_y), cv2.FONT_HERSHEY_SIMPLEX,
-                        0.48, (220, 220, 220), 1, cv2.LINE_AA)
+            row_y = box[1] + self._s(4)
+            cv2.putText(frame, label, (x0 + self._s(12), row_y), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.48 * self.scale, (220, 220, 220), self._s(1), cv2.LINE_AA)
             self._draw_pill(frame, box, getattr(mapping, attr))
 
         sx0, sy, sx1, _ = self.slider_box
         cv2.putText(
             frame, f"Gripper open: {mapping.GRIPPER_OPEN:.2f} rad",
-            (x0 + 12, sy - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (220, 220, 220), 1, cv2.LINE_AA,
+            (x0 + self._s(12), sy - self._s(14)), cv2.FONT_HERSHEY_SIMPLEX,
+            0.48 * self.scale, (220, 220, 220), self._s(1), cv2.LINE_AA,
         )
-        cv2.line(frame, (sx0, sy), (sx1, sy), (140, 140, 140), 2, cv2.LINE_AA)
+        cv2.line(frame, (sx0, sy), (sx1, sy), (140, 140, 140), self._s(2), cv2.LINE_AA)
         t = (mapping.GRIPPER_OPEN - mapping.GRIPPER_OPEN_MIN) / (
             mapping.GRIPPER_OPEN_MAX - mapping.GRIPPER_OPEN_MIN
         )
         knob_x = int(sx0 + max(0.0, min(1.0, t)) * (sx1 - sx0))
-        cv2.circle(frame, (knob_x, sy), 7, (0, 200, 255), -1, cv2.LINE_AA)
-        cv2.circle(frame, (knob_x, sy), 7, (255, 255, 255), 1, cv2.LINE_AA)
+        knob_r = self._s(7)
+        cv2.circle(frame, (knob_x, sy), knob_r, (0, 200, 255), -1, cv2.LINE_AA)
+        cv2.circle(frame, (knob_x, sy), knob_r, (255, 255, 255), self._s(1), cv2.LINE_AA)
 
     def _draw_toggle_button(self, frame, box, label, active) -> None:
         x0, y0, x1, y1 = box
         color = (0, 160, 0) if active else (70, 70, 70)
         cv2.rectangle(frame, (x0, y0), (x1, y1), color, -1)
-        cv2.rectangle(frame, (x0, y0), (x1, y1), (255, 255, 255), 1)
-        cv2.putText(frame, label, (x0 + 8, y1 - 7), cv2.FONT_HERSHEY_SIMPLEX,
-                    0.45, (255, 255, 255), 1, cv2.LINE_AA)
+        cv2.rectangle(frame, (x0, y0), (x1, y1), (255, 255, 255), self._s(1))
+        cv2.putText(frame, label, (x0 + self._s(8), y1 - self._s(7)), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.45 * self.scale, (255, 255, 255), self._s(1), cv2.LINE_AA)
 
     def _draw_pill(self, frame, box, on: bool) -> None:
         x0, y0, x1, y1 = box
         color = (0, 160, 0) if on else (80, 80, 80)
         cv2.rectangle(frame, (x0, y0), (x1, y1), color, -1, cv2.LINE_AA)
-        cv2.rectangle(frame, (x0, y0), (x1, y1), (255, 255, 255), 1, cv2.LINE_AA)
+        cv2.rectangle(frame, (x0, y0), (x1, y1), (255, 255, 255), self._s(1), cv2.LINE_AA)
         label = "ON" if on else "OFF"
-        cv2.putText(frame, label, (x0 + 4, y1 - 5), cv2.FONT_HERSHEY_SIMPLEX,
-                    0.38, (255, 255, 255), 1, cv2.LINE_AA)
+        cv2.putText(frame, label, (x0 + self._s(4), y1 - self._s(5)), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.38 * self.scale, (255, 255, 255), self._s(1), cv2.LINE_AA)

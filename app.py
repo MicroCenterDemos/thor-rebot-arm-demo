@@ -32,6 +32,9 @@ Safety notes (read before pressing ENABLE on real hardware):
     or objects.
   - E-STOP (button, or the space bar) cuts torque immediately, with no
     homing motion. DISABLE is the polite version: it ramps home first.
+
+Keys: 'f' toggles fullscreen, 'q' quits (disables the arm first), space bar
+is E-STOP.
 """
 from __future__ import annotations
 
@@ -40,37 +43,76 @@ import sys
 import time
 
 import cv2
+import numpy as np
 
 import mapping
 from box_editor import BoxEditor
+from display_utils import get_screen_resolution
 from hand_tracking import HandTracker, draw_engage_guide, draw_landmarks
+from presets import PresetsPanel
 from mapping import (
     EmaSmoother, hand_scale_to_forward, hand_to_gripper,
     hand_to_height_and_tilt, hand_to_joint6, hand_to_lateral,
 )
 from robot_control import RobotHandle
 from settings_panel import SettingsPanel
+from ui_layout import BASE_BORDER_THICKNESS, BASE_STRIPE_WIDTH, SAFE_MARGIN
 
 WINDOW = "reBot Arm - Hand Teleop"
-FRAME_W, FRAME_H = 960, 540
 
-BUTTONS = {
-    "ENABLE": (10, 10, 150, 50),
-    "DISABLE": (170, 10, 310, 50),
-    "E-STOP": (330, 10, 470, 50),
-    "ZERO": (490, 10, 630, 50),
-}
-
-ZONE_CENTER_PX = (
-    int(mapping.LOCK_ZONE_CENTER[0] * FRAME_W),
-    int(mapping.LOCK_ZONE_CENTER[1] * FRAME_H),
-)
-ZONE_RADIUS_PX = int(mapping.LOCK_ZONE_RADIUS * FRAME_H)
+# Design-baseline resolution every pixel constant below (buttons, fonts,
+# border thickness, and every sub-panel's own layout) was originally sized
+# for. App.__init__ negotiates the *actual* capture resolution with the
+# camera (ideally matching the real display, so fullscreen doesn't have to
+# stretch/blur a small buffer up) and derives self.ui_scale = actual/base
+# from it; every place that used to reference a fixed pixel number now
+# multiplies by self.ui_scale instead.
+BASE_W, BASE_H = 960, 540
 
 
 def point_in_box(px, py, box) -> bool:
     x0, y0, x1, y1 = box
     return x0 <= px <= x1 and y0 <= py <= y1
+
+
+# Caution-tape border thickness/stripe width now live in ui_layout.py,
+# alongside SAFE_MARGIN - the other UI modules (settings_panel.py,
+# box_editor.py, presets.py) need to know how much edge space the border
+# eats up too, to keep their own icons/panels from rendering under it.
+_CAUTION_YELLOW = (0, 210, 255)  # BGR
+_CAUTION_BLACK = (0, 0, 0)
+
+
+def _stripe_pattern(ys: np.ndarray, xs: np.ndarray, stripe_width: int) -> np.ndarray:
+    diag = (xs + ys) // stripe_width
+    out = np.empty((*diag.shape, 3), dtype=np.uint8)
+    out[diag % 2 == 0] = _CAUTION_YELLOW
+    out[diag % 2 != 0] = _CAUTION_BLACK
+    return out
+
+
+def _fill_caution_rect(frame: np.ndarray, x0: int, y0: int, x1: int, y1: int, stripe_width: int) -> None:
+    """Fills frame[y0:y1, x0:x1] with a diagonal black/yellow hazard-stripe
+    pattern, in place. Vectorized (numpy) rather than per-pixel Python -
+    this runs every frame, so it needs to be cheap. Shared by the thin
+    frame-edge border below and by App._compose_canvas's letterbox margins
+    (the gap left over when the camera's aspect ratio doesn't exactly match
+    the window's) - same look either way, instead of a bare/white gap."""
+    if y1 <= y0 or x1 <= x0:
+        return
+    yy, xx = np.mgrid[y0:y1, x0:x1]
+    frame[y0:y1, x0:x1] = _stripe_pattern(yy, xx, stripe_width)
+
+
+def draw_caution_border(frame: np.ndarray, thickness: int, stripe_width: int) -> None:
+    """Draws a diagonal black/yellow hazard-stripe border around the full
+    frame edge, in place."""
+    h, w = frame.shape[:2]
+    t = thickness
+    _fill_caution_rect(frame, 0, 0, w, t, stripe_width)
+    _fill_caution_rect(frame, 0, h - t, w, h, stripe_width)
+    _fill_caution_rect(frame, 0, 0, t, h, stripe_width)
+    _fill_caution_rect(frame, w - t, 0, w, h, stripe_width)
 
 
 class App:
@@ -82,8 +124,6 @@ class App:
                 "Plug in a USB webcam and check `ls /dev/video*`, "
                 "or pass a different --camera index."
             )
-        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_W)
-        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_H)
         self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
         self.cap.set(cv2.CAP_PROP_FPS, 30)
         # Default V4L2 capture queues a few frames deep; if our loop ever
@@ -93,6 +133,65 @@ class App:
         # returns the newest frame available. (Silently ignored by backends
         # that don't support it - harmless either way.)
         self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+
+        # Request capture at the real display's resolution - a webcam that
+        # actually supports it gives hand-tracking more detail to work with.
+        # Webcams commonly can't do arbitrary sizes and silently clamp to
+        # their nearest supported mode, so read back what we *actually* got
+        # from a real frame rather than trusting the request. Note this is
+        # now decoupled from the *render* size (self.frame_w/frame_h,
+        # below): the camera capture can be whatever the camera supports,
+        # because every frame gets fit into a canvas sized to the window's
+        # actual current size (see _compose_canvas) rather than assuming
+        # the two match.
+        screen_w, screen_h = get_screen_resolution()
+        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, screen_w)
+        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, screen_h)
+        ok, probe_frame = self.cap.read()
+        if ok and probe_frame is not None:
+            cap_h, cap_w = probe_frame.shape[:2]
+        else:
+            cap_w, cap_h = BASE_W, BASE_H  # camera not ready yet - fall back
+
+        self.fullscreen = False
+        self._video_rect = (0, 0, cap_w, cap_h)  # (x_off, y_off, w, h) of the video within the canvas; _compose_canvas keeps this current
+        # WINDOW_NORMAL: resizable (also required for the WND_PROP_FULLSCREEN
+        # toggle below to work - AUTOSIZE locks the window to the image
+        # size). WINDOW_GUI_NORMAL: the Qt backend's default adds its own
+        # toolbar/statusbar chrome below the image, which read as a "large
+        # white border" - this strips that back to a plain window, like the
+        # GTK backend's default look. WINDOW_FREERATIO: also Qt-specific -
+        # its default (KEEPRATIO) letterboxes the image itself with the Qt
+        # widget's own (light-colored) background whenever the Mat we hand
+        # imshow isn't exactly the window's pixel size; _compose_canvas
+        # always hands it a Mat that already *is* exactly that size, but
+        # this makes sure Qt never tries to double up on that letterboxing
+        # (or fight it) on its own.
+        cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL | cv2.WINDOW_GUI_NORMAL | cv2.WINDOW_FREERATIO)
+        cv2.resizeWindow(WINDOW, cap_w, cap_h)
+        cv2.setMouseCallback(WINDOW, self._on_mouse)
+
+        # Give the window manager a moment to apply the requested geometry,
+        # then read back what it actually granted - decorations/tiling can
+        # differ from the request. This getWindowImageRect() call is also
+        # exactly the mechanism that keeps everything right through every
+        # later manual resize or fullscreen toggle: run()'s loop repeats it
+        # every frame and re-derives all UI geometry from whatever it
+        # reports, so there's nothing fullscreen-specific left to get wrong.
+        cv2.waitKey(1)
+        _, _, win_w, win_h = cv2.getWindowImageRect(WINDOW)
+        if win_w <= 0 or win_h <= 0:
+            win_w, win_h = cap_w, cap_h
+
+        # Panels compute their own layout from whatever render size they're
+        # given; _apply_render_size (called just below, and again every
+        # frame the window's actual size changes) is what keeps them - and
+        # the buttons/HUD/border below - matching it exactly.
+        self.settings = SettingsPanel(win_w, win_h)
+        self.box_editor = BoxEditor(win_w, win_h)
+        self.presets = PresetsPanel(win_w, win_h, right_edge_x=self.box_editor.icon_box[0])
+        self.frame_w = self.frame_h = None  # force _apply_render_size's change-check to run once
+        self._apply_render_size(win_w, win_h)
 
         # num_hands=1: we only ever act on one hand's data. 2 was for the
         # "is this a detection failure or a wrong-hand-label failure"
@@ -126,19 +225,90 @@ class App:
         self._reached = True
 
         self.pending_action: str | None = None
-        self.settings = SettingsPanel(FRAME_W, FRAME_H)
-        self.box_editor = BoxEditor(FRAME_W, FRAME_H)
-        cv2.namedWindow(WINDOW)
-        cv2.setMouseCallback(WINDOW, self._on_mouse)
+
+    def _apply_render_size(self, w: int, h: int) -> None:
+        """Recomputes every resolution-dependent piece of UI geometry
+        (buttons, border, and every sub-panel's own layout) for a new
+        render size w x h - the window's actual current client-area size,
+        not the camera's capture size. Called once from __init__ and then
+        again every frame run()'s getWindowImageRect() check finds the
+        window's actual size has changed - covers manual resizing and
+        fullscreen toggling with the same code path, since both just show
+        up here as "the size changed"."""
+        if (w, h) == (self.frame_w, self.frame_h):
+            return
+        self.frame_w, self.frame_h = w, h
+        # How far everything below scales up from the design-baseline pixel
+        # constants. min(), not the average/either alone, so a window whose
+        # aspect ratio doesn't match the 16:9 design doesn't stretch the UI
+        # non-uniformly - it just leaves a small unused margin on one axis.
+        self.ui_scale = min(w / BASE_W, h / BASE_H)
+
+        def s(*vals: float) -> tuple[int, ...]:
+            """Scale one or more base-resolution pixel values by ui_scale."""
+            scaled = tuple(int(round(v * self.ui_scale)) for v in vals)
+            return scaled[0] if len(vals) == 1 else scaled
+
+        self._scale_px = s  # exposed for the drawing methods below
+
+        # Anchored to SAFE_MARGIN (not a raw small margin) so the button
+        # row's top/left edges clear the caution border instead of
+        # rendering partly underneath it - same button size/gap as before
+        # (140x40, 20px gaps), just shifted in from the corner.
+        btn_w, btn_h, btn_gap = 140, 40, 20
+        self.buttons = {}
+        bx = SAFE_MARGIN
+        for name in ("ENABLE", "DISABLE", "E-STOP", "ZERO"):
+            self.buttons[name] = s(bx, SAFE_MARGIN, bx + btn_w, SAFE_MARGIN + btn_h)
+            bx += btn_w + btn_gap
+
+        self.border_thickness = max(1, s(BASE_BORDER_THICKNESS))
+        self.stripe_width = max(1, s(BASE_STRIPE_WIDTH))
+
+        self.settings.resize(w, h)
+        self.box_editor.resize(w, h)
+        self.presets.resize(w, h, right_edge_x=self.box_editor.icon_box[0])
+
+    def _toggle_fullscreen(self) -> None:
+        self.fullscreen = not self.fullscreen
+        cv2.setWindowProperty(
+            WINDOW, cv2.WND_PROP_FULLSCREEN,
+            cv2.WINDOW_FULLSCREEN if self.fullscreen else cv2.WINDOW_NORMAL,
+        )
 
     def _on_mouse(self, event, x, y, flags, userdata) -> None:
+        # Only one of these three ever open at once - their geometry isn't
+        # guaranteed non-overlapping otherwise (found live: settings' panel
+        # can grow tall enough to run into box_editor's bottom-anchored
+        # one). Icon clicks are checked *before* delegating to whichever
+        # panel is currently open: each panel's own handle_mouse treats any
+        # click outside its own panel_box (while open) as "close me, and
+        # consume the click" - if we delegated in a fixed settings -> box_
+        # editor -> presets order like a plain click, clicking a
+        # *different* panel's icon while one is open would just get eaten
+        # by the open one's own close-on-outside-click logic, and only
+        # close it rather than switching straight to the one just clicked
+        # (would've taken two clicks: one to close, one to actually open).
+        if event == cv2.EVENT_LBUTTONDOWN:
+            for panel in (self.settings, self.box_editor, self.presets):
+                if point_in_box(x, y, panel.icon_box):
+                    was_open = panel.open
+                    self.settings.close()
+                    self.box_editor.close()
+                    self.presets.close()
+                    if not was_open:
+                        panel.handle_mouse(event, x, y)  # its own icon-click toggle logic opens it
+                    return
+
         if self.settings.handle_mouse(event, x, y):
-            return  # gear/panel consumed this event
+            return
         if self.box_editor.handle_mouse(event, x, y):
-            return  # box icon/panel consumed this event
+            return
+        if self.presets.handle_mouse(event, x, y):
+            return
         if event != cv2.EVENT_LBUTTONDOWN:
             return
-        for name, box in BUTTONS.items():
+        for name, box in self.buttons.items():
             if point_in_box(x, y, box):
                 self.pending_action = name
 
@@ -221,7 +391,18 @@ class App:
         else:
             progress = None
             color = (0, 200, 0)
-        draw_engage_guide(frame, ZONE_CENTER_PX, ZONE_RADIUS_PX, color, progress)
+        # mapping.LOCK_ZONE_CENTER/RADIUS are normalized to the *video*
+        # content, not the canvas - anchor to self._video_rect (the video's
+        # actual placement within the canvas, set by _compose_canvas) so
+        # this still lines up with the hand's real on-screen position even
+        # when a letterbox margin is present.
+        x_off, y_off, vid_w, vid_h = self._video_rect
+        center = (
+            x_off + int(mapping.LOCK_ZONE_CENTER[0] * vid_w),
+            y_off + int(mapping.LOCK_ZONE_CENTER[1] * vid_h),
+        )
+        radius = int(mapping.LOCK_ZONE_RADIUS * vid_h)
+        draw_engage_guide(frame, center, radius, color, progress)
 
     def _draw_buttons(self, frame) -> None:
         status_color = (0, 200, 0) if self.robot.connected else (60, 60, 60)
@@ -230,15 +411,19 @@ class App:
             "ENABLE": status_color, "DISABLE": (60, 60, 60),
             "E-STOP": (0, 0, 220), "ZERO": zero_color,
         }
-        for name, (x0, y0, x1, y1) in BUTTONS.items():
+        thick = max(1, self._scale_px(2))
+        for name, (x0, y0, x1, y1) in self.buttons.items():
             cv2.rectangle(frame, (x0, y0), (x1, y1), colors[name], -1)
-            cv2.rectangle(frame, (x0, y0), (x1, y1), (255, 255, 255), 1)
-            cv2.putText(frame, name, (x0 + 8, y1 - 15), cv2.FONT_HERSHEY_SIMPLEX,
-                        0.55, (255, 255, 255), 2, cv2.LINE_AA)
+            cv2.rectangle(frame, (x0, y0), (x1, y1), (255, 255, 255), thick)
+            cv2.putText(frame, name, (x0 + self._scale_px(8), y1 - self._scale_px(15)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.55 * self.ui_scale, (255, 255, 255),
+                        thick, cv2.LINE_AA)
         if not self.robot.connected:
-            x0, y0, x1, y1 = BUTTONS["ZERO"]
-            cv2.putText(frame, "only if arm is physically at home!", (x0 - 40, y1 + 18),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.42, (0, 165, 255), 1, cv2.LINE_AA)
+            x0, y0, x1, y1 = self.buttons["ZERO"]
+            cv2.putText(frame, "only if arm is physically at home!",
+                        (x0 - self._scale_px(40), y1 + self._scale_px(18)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.42 * self.ui_scale, (0, 165, 255),
+                        max(1, self._scale_px(1)), cv2.LINE_AA)
 
     def _state_str(self) -> str:
         if not self.robot.connected:
@@ -268,10 +453,47 @@ class App:
                 f"hgt={m2in(self._hgt):+.1f}in pitch={self._pitch:+.3f} "
                 f"joint6={self._j6:+.3f} grip={self._grip:+.3f}{reach_tag}"
             )
+        row_h = self._scale_px(22)
+        # Bottom/left margins are SAFE_MARGIN (clears the border), not a
+        # raw small offset - same reasoning as the button row above.
         for i, text in enumerate(lines):
-            y = FRAME_H - 15 - (len(lines) - 1 - i) * 22
-            cv2.putText(frame, text, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
-                        (0, 255, 255), 1, cv2.LINE_AA)
+            y = self.frame_h - self._scale_px(SAFE_MARGIN) - (len(lines) - 1 - i) * row_h
+            cv2.putText(frame, text, (self._scale_px(SAFE_MARGIN), y), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.5 * self.ui_scale, (0, 255, 255), max(1, self._scale_px(1)), cv2.LINE_AA)
+
+    def _compose_canvas(self, frame: np.ndarray) -> np.ndarray:
+        """Fits `frame` (the camera capture, at its own native resolution)
+        into a canvas exactly self.frame_w x self.frame_h - the window's
+        actual current size - preserving the camera's aspect ratio via
+        cv2.resize rather than letting OpenCV's own imshow scaling do it
+        (that's what caused the original blur: a fixed small buffer
+        stretched up to fill a much bigger window). Any letterbox margin
+        left over, when the camera's aspect ratio doesn't exactly match the
+        window's, gets the caution-tape pattern instead of a bare/white
+        gap. Also updates self._video_rect, which _draw_gate_guide uses to
+        keep the engage-zone circle aligned with the video content even
+        when a margin is present."""
+        win_w, win_h = self.frame_w, self.frame_h
+        fh, fw = frame.shape[:2]
+        scale = min(win_w / fw, win_h / fh)
+        new_w = max(1, round(fw * scale))
+        new_h = max(1, round(fh * scale))
+        interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
+        resized = cv2.resize(frame, (new_w, new_h), interpolation=interp)
+
+        canvas = np.zeros((win_h, win_w, 3), dtype=np.uint8)
+        x_off = (win_w - new_w) // 2
+        y_off = (win_h - new_h) // 2
+        if y_off > 0:
+            _fill_caution_rect(canvas, 0, 0, win_w, y_off, self.stripe_width)
+            _fill_caution_rect(canvas, 0, y_off + new_h, win_w, win_h, self.stripe_width)
+        if x_off > 0:
+            _fill_caution_rect(canvas, 0, 0, x_off, win_h, self.stripe_width)
+            _fill_caution_rect(canvas, x_off + new_w, 0, win_w, win_h, self.stripe_width)
+        canvas[y_off:y_off + new_h, x_off:x_off + new_w] = resized
+
+        self._video_rect = (x_off, y_off, new_w, new_h)
+        return canvas
 
     def _handle_action(self) -> None:
         action, self.pending_action = self.pending_action, None
@@ -309,27 +531,55 @@ class App:
                 fps = 1.0 / max(now - t_last, 1e-6)
                 t_last = now
 
-                has_target = self._update_control(obs, now)
-                self._draw_gate_guide(frame, obs, now)
+                # The window's actual client-area size drives every piece of
+                # UI geometry below - this one check is what makes manual
+                # resizing *and* fullscreen toggling both just work, without
+                # blur or a bare letterbox gap: whatever size the window
+                # manager actually granted (the screen's size in fullscreen,
+                # whatever the user dragged it to otherwise), draw at
+                # exactly that size, every frame.
+                try:
+                    _, _, win_w, win_h = cv2.getWindowImageRect(WINDOW)
+                except cv2.error:
+                    win_w, win_h = self.frame_w, self.frame_h  # window handle already gone
+                if win_w > 0 and win_h > 0:
+                    self._apply_render_size(win_w, win_h)
 
-                self._draw_buttons(frame)
-                self._draw_hud(frame, obs, has_target, fps)
-                self.settings.draw(frame)
-                self.box_editor.draw(frame)
-                cv2.imshow(WINDOW, frame)
+                canvas = self._compose_canvas(frame)
+
+                has_target = self._update_control(obs, now)
+                self._draw_gate_guide(canvas, obs, now)
+
+                self._draw_buttons(canvas)
+                self._draw_hud(canvas, obs, has_target, fps)
+                self.settings.draw(canvas)
+                self.box_editor.draw(canvas)
+                self.presets.draw(canvas)
+                draw_caution_border(canvas, self.border_thickness, self.stripe_width)  # on top, frames the picture
+                cv2.imshow(WINDOW, canvas)
 
                 self._handle_action()
 
                 key = cv2.waitKey(1) & 0xFF
+                # Presets gets first look at every keystroke: while renaming
+                # a preset, typed characters (very plausibly including 'q'
+                # or a space) must not also quit the app / e-stop the arm.
+                key_consumed_by_rename = self.presets.handle_key(key)
+
                 try:
                     window_closed = cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1
                 except cv2.error:
                     window_closed = True  # window handle already gone
-                if key == ord("q") or window_closed:
+                if window_closed:
                     break
-                if key == ord(" "):
-                    self.robot.estop()
-                    self._reset_gate()
+                if not key_consumed_by_rename:
+                    if key == ord("q"):
+                        break
+                    if key == ord(" "):
+                        self.robot.estop()
+                        self._reset_gate()
+                    if key == ord("f"):
+                        self._toggle_fullscreen()
         finally:
             self.robot.disable()
             self.tracker.close()
