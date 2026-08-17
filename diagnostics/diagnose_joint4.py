@@ -15,7 +15,7 @@ live position vs. target:
 
 Run:
     conda activate handteleop
-    python diagnostics/diagnose_joint4.py [--duration 15] [--channel can4]
+    python diagnostics/diagnose_joint4.py [--duration 15] [--channel can0]
 
 Ctrl+C stops early; the motor is disabled either way on exit.
 """
@@ -35,7 +35,7 @@ KP, KD = 50.0, 5.0  # matches config/rebotarm_rs.yaml joint4 MIT gains
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--duration", type=float, default=15.0)
-    parser.add_argument("--channel", default="can4")
+    parser.add_argument("--channel", default="can0")
     args = parser.parse_args()
 
     ctrl = Controller(args.channel)

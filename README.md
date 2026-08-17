@@ -25,8 +25,19 @@ back after the fact) instead of a hand-derived value - see
 
 ## Run
 
+The CAN interface has to be up and pointed at the right adapter *before*
+`app.py` - it won't do this for you, and if it's wrong you'll see
+`clear_error failed: control ack timeout` and a wall of `socketcan write
+failed` errors. See **[CAN_SETUP.md](CAN_SETUP.md)** for the full
+checklist/troubleshooting guide; short version:
+
 ```bash
+ip -details link show type can          # find the real adapter (parentbus usb, not mttcan)
+sudo ip link set can0 up type can bitrate 1000000   # substitute the real name
 conda activate handteleop
+motorbridge-cli scan --vendor robstride --transport socketcan --channel can0 --start-id 1 --end-id 8
+# expect: scan done: 7 motor(s) found - if not, see CAN_SETUP.md before going further
+
 python app.py                # default camera index 0
 python app.py --camera 1     # if your webcam isn't /dev/video0
 ```
@@ -102,6 +113,7 @@ than this addresses.
 | `robot_control.py` | wraps Seeed's `reBotArm_control_py`: enable/disable/e-stop/zero/clear-faults, and the combined Cartesian-IK + joint5/6-override `update_arm_target()` |
 | `settings_panel.py` | gear-icon overlay: hand selector, invert toggles, gripper slider |
 | `box_editor.py` | cube-icon overlay: draggable isometric workspace-box editor |
+| `CAN_SETUP.md` | CAN bus startup checklist + troubleshooting (read this before `app.py` if motors don't respond) |
 | `diagnostics/diagnose_joint4.py` | isolated single-joint torque test |
 | `models/hand_landmarker.task` | MediaPipe hand landmark model bundle |
 
