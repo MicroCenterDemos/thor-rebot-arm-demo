@@ -25,9 +25,9 @@ _update_rock_egg/_advance_dance):
     to ready, shakes its wrist side to side like shaking its head "no", and
     returns to ready again.
   - Hold up "rock on" (thumb + pinky extended, others curled) for a second
-    and the arm returns to ready, does a scripted little dance (sway/bob/nod
-    + wrist wiggle + gripper claps - see mapping.dance_targets()), and
-    returns to ready again.
+    and the arm returns to ready, does a scripted little hula-style dance
+    (a smooth circular hip sway + a gentle float + a soft wrist wave and
+    hand ease - see mapping.dance_targets()), and returns to ready again.
 
 Run:
     conda activate handteleop
@@ -527,7 +527,8 @@ class App:
             return
 
         if self.dance_phase == "dancing":
-            if elapsed >= mapping.DANCE_DURATION_SECONDS:
+            dance_duration = mapping.DANCE_CYCLES * mapping.DANCE_PERIOD_SECONDS
+            if elapsed >= dance_duration:
                 self.robot.move_to_ready(duration=mapping.DANCE_RETURN_DURATION)
                 self.dance_phase, self.dance_phase_start = "return2", now
                 return

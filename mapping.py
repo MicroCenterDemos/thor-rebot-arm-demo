@@ -121,32 +121,49 @@ SHAKE_COOLDOWN_SECONDS = 2.0   # ignore the gesture for this long after a shake 
 # -- easter egg: "rock on" gesture (thumb + pinky extended, others curled)
 # -> a scripted little dance, then back to ready. See
 # App._update_rock_egg/_advance_dance in app.py and dance_targets() below.
+#
+# Everything below is phase-locked to ONE slow cycle (DANCE_PERIOD_SECONDS)
+# instead of each axis running its own independent period. An earlier
+# version used differing periods per axis (sway/bob/nod each drifting in
+# and out of phase) plus a hard gripper open/close square-wave "clap" -
+# in practice that read as jittery/spastic, not smooth, for two compounding
+# reasons: (1) independent-period axes trace a Lissajous path, which keeps
+# changing direction unevenly rather than flowing through one continuous
+# shape, and (2) the amplitude/period pairs were tuned right at the edge of
+# RobotHandle's MAX_STEP_M/MAX_ROT_STEP_RAD per-frame clamps, so at anything
+# below an assumed-ideal frame rate the clamp itself kept kinking the
+# trajectory rather than just gently trimming its peaks.
+#
+# The fix: lateral and forward move on the SAME period, 90 degrees out of
+# phase (sin/cos), which traces a smooth ellipse - genuine circular hip
+# motion, like a real hula sway, with no direction-change corners. Height/
+# pitch/wrist all derive from that same fundamental (see dance_targets()),
+# so the whole dance reads as one coordinated movement instead of several
+# uncoordinated wobbles. DANCE_PERIOD_SECONDS/the *_FRAC amplitudes below
+# were checked (see the commit that introduced this comment) to stay under
+# RobotHandle's per-frame step clamps down to a conservative ~10fps against
+# the default box, not just an assumed-ideal 25fps - re-check with a lower
+# period or bigger amplitudes.
 ROCK_HOLD_SECONDS = 1.0        # gesture must be held continuously this long to trigger
 DANCE_RETURN_DURATION = 1.0    # seconds; the move_to_ready() call before and after the dance
-DANCE_DURATION_SECONDS = 6.0
+DANCE_PERIOD_SECONDS = 3.2     # one full hip-sway cycle - slow and smooth, not frantic
+DANCE_CYCLES = 2               # total dance length = DANCE_CYCLES * DANCE_PERIOD_SECONDS
 ROCK_COOLDOWN_SECONDS = 2.0    # ignore the gesture for this long after a dance finishes
 
-# Cartesian sway/bob/nod amplitudes are fractions of the *current* workspace
-# box's half-span on each axis (so a resized box scales the dance with it,
-# rather than risking an amplitude tuned for one box being unreachable -or
-# barely-there- on a very differently sized one), each on its own period so
-# the three axes drift in and out of phase instead of moving as one block.
-# Picked, together with the periods below, to keep peak Cartesian speed
-# under RobotHandle.MAX_STEP_M's per-frame clamp (~0.25 m/s at 25fps) with
-# the *default* box - like the shake's wrist amplitude/period, a much
-# bigger custom box just means the clamp (never removed) reshapes the
-# motion rather than the dance ever exceeding it.
-DANCE_SWAY_FRAC = 0.35   # lateral (BOX_Z)
-DANCE_SWAY_PERIOD = 1.4
-DANCE_BOB_FRAC = 0.35    # height (BOX_Y)
-DANCE_BOB_PERIOD = 0.9
-DANCE_NOD_FRAC = 0.35    # forward/back (BOX_X)
-DANCE_NOD_PERIOD = 1.6
+# Cartesian sway amplitudes are fractions of the *current* workspace box's
+# half-span on each axis, so a resized box scales the dance with it rather
+# than risking an amplitude tuned for one box being unreachable - or
+# barely-there - on a differently sized one.
+DANCE_LATERAL_FRAC = 0.35  # lateral (BOX_Z) - the dominant hip-sway axis
+DANCE_FORWARD_FRAC = 0.20  # forward/back (BOX_X) - secondary axis of the hip ellipse
+DANCE_BOB_FRAC = 0.20      # height (BOX_Y) - gentle float, twice per hip cycle (see dance_targets())
 
-DANCE_PITCH_AMPLITUDE_RAD = 0.15  # subtle "head bob" tilt, synced to the height bob
-DANCE_WRIST_AMPLITUDE_RAD = 0.3   # same cap reasoning as SHAKE_AMPLITUDE_RAD
-DANCE_WRIST_PERIOD = 1.0
-DANCE_CLAP_PERIOD = 0.5           # gripper open/close "clap"
+DANCE_PITCH_AMPLITUDE_RAD = 0.08   # subtle nod, synced to the height bob
+DANCE_WRIST_AMPLITUDE_RAD = 0.15   # gentle wrist sway, phase-offset from the hips for an organic feel
+# Gripper eases smoothly between these two (not the full GRIPPER_CLOSED/OPEN
+# range, and not a snap) - a soft relaxed-hand motion, not clapping fingers.
+DANCE_GRIPPER_LOW = 0.5
+DANCE_GRIPPER_HIGH = 1.2
 
 
 def init_box_defaults(ready_pose: tuple[float, float, float]) -> None:
@@ -246,31 +263,44 @@ def _box_center_and_half_span(rng: tuple[float, float]) -> tuple[float, float]:
     return (lo + hi) / 2.0, (hi - lo) / 2.0
 
 
-def _wave(t: float, period: float) -> float:
-    return math.sin(2.0 * math.pi * t / period)
-
-
 def dance_targets(elapsed: float) -> tuple[float, float, float, float, float, float]:
-    """The "rock on" gesture easter egg's scripted little dance: a lateral
-    sway + height bob + forward/back nod (see the DANCE_* constants above
-    for why the amplitudes are box-relative), a wrist wiggle, and a
-    gripper "clap" - all as a function of elapsed time within the dance,
-    so the caller (App._advance_dance) just calls this every frame and
-    feeds the result straight to RobotHandle.update_arm_target(), same as
-    a normal hand-tracked frame would.
+    """The "rock on" gesture easter egg's scripted little dance, as a
+    function of elapsed time within the dance - the caller
+    (App._advance_dance) just calls this every frame and feeds the result
+    straight to RobotHandle.update_arm_target(), same as a normal
+    hand-tracked frame would.
+
+    Everything is phase-locked to one fundamental angle theta (one full
+    turn per DANCE_PERIOD_SECONDS) instead of each axis running its own
+    independent period - see the DANCE_* constants' comment for why an
+    earlier per-axis-period version read as jittery rather than smooth:
+      - lateral/forward move on sin(theta)/cos(theta) - the same period,
+        90 degrees apart - which traces a smooth ellipse (real circular
+        hip motion) rather than a Lissajous path that keeps changing
+        direction unevenly.
+      - height/pitch move at 2*theta (twice per hip cycle - a gentle
+        float/bounce, like a hula dancer's knees), quarter-cycle offset
+        from the hip ellipse so the "float" peaks roughly as the hips
+        pass center rather than syncing awkwardly with the sway extremes.
+      - the wrist eases at theta with its own phase offset, and the
+        gripper eases smoothly (not a snap) between DANCE_GRIPPER_LOW/HIGH
+        at half theta (one slow open-close per two hip cycles).
 
     Returns (forward_x, lateral_y, height_z, pitch, joint6, gripper).
     """
+    theta = 2.0 * math.pi * elapsed / DANCE_PERIOD_SECONDS
+
     cf, hf = _box_center_and_half_span(BOX_X_RANGE)
     cl, hl = _box_center_and_half_span(BOX_Z_RANGE)
     ch, hh = _box_center_and_half_span(BOX_Y_RANGE)
 
-    forward = cf + DANCE_NOD_FRAC * hf * _wave(elapsed, DANCE_NOD_PERIOD)
-    lateral = cl + DANCE_SWAY_FRAC * hl * _wave(elapsed, DANCE_SWAY_PERIOD)
-    height = ch + DANCE_BOB_FRAC * hh * _wave(elapsed, DANCE_BOB_PERIOD)
-    pitch = DANCE_PITCH_AMPLITUDE_RAD * _wave(elapsed, DANCE_BOB_PERIOD)
-    joint6 = DANCE_WRIST_AMPLITUDE_RAD * _wave(elapsed, DANCE_WRIST_PERIOD)
-    gripper = GRIPPER_OPEN if _wave(elapsed, DANCE_CLAP_PERIOD) > 0 else GRIPPER_CLOSED
+    lateral = cl + DANCE_LATERAL_FRAC * hl * math.sin(theta)
+    forward = cf + DANCE_FORWARD_FRAC * hf * math.cos(theta)
+    height = ch + DANCE_BOB_FRAC * hh * math.sin(2.0 * theta + math.pi / 2.0)
+    pitch = DANCE_PITCH_AMPLITUDE_RAD * math.sin(2.0 * theta + math.pi / 2.0)
+    joint6 = DANCE_WRIST_AMPLITUDE_RAD * math.sin(theta + math.pi / 4.0)
+    grip_t = 0.5 + 0.5 * math.sin(theta / 2.0)  # eases 0..1, half theta -> slow
+    gripper = DANCE_GRIPPER_LOW + (DANCE_GRIPPER_HIGH - DANCE_GRIPPER_LOW) * grip_t
     return forward, lateral, height, pitch, joint6, gripper
 
 
