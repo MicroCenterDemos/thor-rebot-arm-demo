@@ -25,9 +25,10 @@ _update_rock_egg/_advance_dance):
     to ready, shakes its wrist side to side like shaking its head "no", and
     returns to ready again.
   - Hold up "rock on" (thumb + pinky extended, others curled) for a second
-    and the arm returns to ready, does a scripted little hula-style dance
-    (a smooth circular hip sway + a gentle float + a soft wrist wave and
-    hand ease - see mapping.dance_targets()), and returns to ready again.
+    and the arm returns to ready, does a scripted little dance - the whole
+    arm swaying side to side plus a gentle wrist counter-sway and hand
+    ease, all direct joint moves (see mapping.dance_targets()), never
+    Cartesian IK - and returns to ready again.
 
 Run:
     conda activate handteleop
@@ -65,7 +66,7 @@ from mapping import (
     EmaSmoother, hand_scale_to_forward, hand_to_gripper,
     hand_to_height_and_tilt, hand_to_joint6, hand_to_lateral,
 )
-from robot_control import RobotHandle, JOINT6_IDX
+from robot_control import RobotHandle, JOINT1_IDX, JOINT6_IDX
 from settings_panel import SettingsPanel
 from ui_layout import BASE_BORDER_THICKNESS, BASE_STRIPE_WIDTH, SAFE_MARGIN
 
@@ -246,7 +247,7 @@ class App:
         self.dance_phase: str | None = None  # None | "return1" | "dancing" | "return2"
         self.dance_phase_start: float | None = None
         self.dance_cooldown_until: float = 0.0
-        self._dance_ik_fail_streak: int = 0
+        self._dance_joint1_center: float = 0.0  # read from the arm once the dance starts - see _advance_dance
 
         self.pending_action: str | None = None
 
@@ -512,45 +513,42 @@ class App:
         self.robot.move_to_ready(duration=mapping.DANCE_RETURN_DURATION)
         self.dance_phase = "return1"
         self.dance_phase_start = now
-        self._dance_ik_fail_streak = 0
         return True
 
     def _advance_dance(self, now: float) -> None:
         """One tick of whichever dance phase is active. "dancing" drives
-        the arm through mapping.dance_targets() via update_arm_target() -
-        the same Cartesian-IK path (and the same MAX_STEP_M/MAX_ROT_STEP_RAD
-        step clamps) normal hand-tracked frames use, just fed a scripted
-        trajectory instead of the hand's - so a dance can never ask for
-        anything more aggressive than tracking already safely allows.
-
-        update_arm_target() returning False means move_to_ik() failed to
-        converge for that frame's target - when that happens it leaves the
-        arm's actual commanded target untouched (see its own docstring),
-        but mapping.dance_targets() keeps advancing with real elapsed
-        time regardless of success, so a failure streak would otherwise
-        look like the arm "getting stuck" holding its last good pose while
-        the target it's chasing keeps sliding further away, then jumping
-        once it reconverges. mapping.DANCE_MAX_IK_FAIL_STREAK consecutive
-        failures cuts the dance short (straight to the closing
-        move_to_ready()) instead of visibly fighting it."""
+        the arm through mapping.dance_targets() via update_joint_targets()
+        - pure joint-space, the same direct-override mechanism the shake
+        gesture already uses reliably, never Cartesian IK - see
+        mapping.py's dance-constants comment for why (two earlier,
+        IK-based versions of this looked bad in practice)."""
         elapsed = now - self.dance_phase_start
         if self.dance_phase == "return1":
             if elapsed >= mapping.DANCE_RETURN_DURATION:
+                # Read joint1's real ready-pose value now, not assumed to
+                # be 0 - by this point move_to_ready()'s own duration
+                # (passed as DANCE_RETURN_DURATION, matching this wait)
+                # has elapsed, so its trajectory has actually finished.
+                joint1_now = self.robot.current_joint_target(JOINT1_IDX)
+                self._dance_joint1_center = joint1_now if joint1_now is not None else 0.0
                 self.dance_phase, self.dance_phase_start = "dancing", now
             return
 
         if self.dance_phase == "dancing":
             dance_duration = mapping.DANCE_CYCLES * mapping.DANCE_PERIOD_SECONDS
             if elapsed >= dance_duration:
+                # Nudge joint1/joint6 back toward center first (same
+                # step-clamped path as every other frame) before the
+                # closing move_to_ready() re-solves the full arm - mirrors
+                # _advance_shake's finish for the same reason.
+                self.robot.update_joint_targets(
+                    {JOINT1_IDX: self._dance_joint1_center, JOINT6_IDX: 0.0}, gripper=0.0
+                )
                 self.robot.move_to_ready(duration=mapping.DANCE_RETURN_DURATION)
                 self.dance_phase, self.dance_phase_start = "return2", now
                 return
-            fwd, lat, hgt, pitch, j6, grip = mapping.dance_targets(elapsed)
-            reached = self.robot.update_arm_target(fwd, lat, hgt, pitch, j6, grip)
-            self._dance_ik_fail_streak = 0 if reached else self._dance_ik_fail_streak + 1
-            if self._dance_ik_fail_streak >= mapping.DANCE_MAX_IK_FAIL_STREAK:
-                self.robot.move_to_ready(duration=mapping.DANCE_RETURN_DURATION)
-                self.dance_phase, self.dance_phase_start = "return2", now
+            j1, j6, grip = mapping.dance_targets(elapsed, self._dance_joint1_center)
+            self.robot.update_joint_targets({JOINT1_IDX: j1, JOINT6_IDX: j6}, gripper=grip)
             return
 
         if self.dance_phase == "return2":

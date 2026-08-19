@@ -31,10 +31,11 @@ same as any other return-to-ready.
 - 🖕 Middle finger (other fingers curled) → shakes its wrist side to side
   like shaking its head "no." See `App._update_gesture_egg`/`_advance_shake`
   in `app.py` and `rude_gesture` in `hand_tracking.py`.
-- 🤘 "Rock on" (thumb + pinky extended, others curled) → a little hula-style
-  dance: a smooth circular hip sway around the workspace box's center, a
-  gentle float, and a soft wrist wave + hand ease, all phase-locked to one
-  slow cycle rather than independent wobbles. See
+- 🤘 "Rock on" (thumb + pinky extended, others curled) → a little dance: the
+  whole arm swaying side to side (joint1) plus a gentler wrist counter-sway
+  (joint6) and a soft hand ease, all direct joint moves phase-locked to one
+  slow cycle - deliberately not routed through Cartesian IK, after two
+  earlier IK-based versions turned out jittery/unreliable in practice. See
   `App._update_rock_egg`/`_advance_dance` in `app.py`,
   `mapping.dance_targets()`, and `rock_gesture` in `hand_tracking.py`.
 

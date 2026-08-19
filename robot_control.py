@@ -322,3 +322,21 @@ class RobotHandle:
             return q
         except Exception:  # noqa: BLE001
             return None
+
+    def current_joint_target(self, idx: int) -> float | None:
+        """Best-effort read of joint `idx`'s current commanded MIT target
+        (the same array _clamp_and_set_joint/move_to_ik write into) - not
+        the arm's true physical position (get_state() never reliably
+        populates on this firmware, see zero()'s docstring), but exactly
+        what a direct joint override like update_joint_targets steps its
+        clamp from. None if not connected. Meant for callers that want to
+        center a scripted joint-space motion on wherever the arm actually
+        landed rather than assuming a value - e.g. the "rock on" easter
+        egg's dance reads joint1's ready-pose value this way instead of
+        assuming it's ~0, since that depends on the arm's mount geometry."""
+        if not self.connected or self._ctrl is None:
+            return None
+        try:
+            return float(self._ctrl._q_target[idx])
+        except Exception:  # noqa: BLE001
+            return None

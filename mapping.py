@@ -122,58 +122,41 @@ SHAKE_COOLDOWN_SECONDS = 2.0   # ignore the gesture for this long after a shake 
 # -> a scripted little dance, then back to ready. See
 # App._update_rock_egg/_advance_dance in app.py and dance_targets() below.
 #
-# Everything below is phase-locked to ONE slow cycle (DANCE_PERIOD_SECONDS)
-# instead of each axis running its own independent period. An earlier
-# version used differing periods per axis (sway/bob/nod each drifting in
-# and out of phase) plus a hard gripper open/close square-wave "clap" -
-# in practice that read as jittery/spastic, not smooth, for two compounding
-# reasons: (1) independent-period axes trace a Lissajous path, which keeps
-# changing direction unevenly rather than flowing through one continuous
-# shape, and (2) the amplitude/period pairs were tuned right at the edge of
-# RobotHandle's MAX_STEP_M/MAX_ROT_STEP_RAD per-frame clamps, so at anything
-# below an assumed-ideal frame rate the clamp itself kept kinking the
-# trajectory rather than just gently trimming its peaks.
-#
-# The fix: lateral and forward move on the SAME period, 90 degrees out of
-# phase (sin/cos), which traces a smooth ellipse - genuine circular hip
-# motion, like a real hula sway, with no direction-change corners. Height/
-# pitch/wrist all derive from that same fundamental (see dance_targets()),
-# so the whole dance reads as one coordinated movement instead of several
-# uncoordinated wobbles. DANCE_PERIOD_SECONDS/the *_FRAC amplitudes below
-# were checked (see the commit that introduced this comment) to stay under
-# RobotHandle's per-frame step clamps down to a conservative ~10fps against
-# the default box, not just an assumed-ideal 25fps - re-check with a lower
-# period or bigger amplitudes.
+# Two earlier versions of this routed the sway through Cartesian IK
+# (update_arm_target/move_to_ik) - first with independent periods per axis,
+# then a phase-locked "hula ellipse." Both looked bad in practice (jittery,
+# visibly getting stuck, real "IK 未收敛" convergence failures), because
+# move_to_ik() can fail to converge for reasons not fully predictable from
+# here, and every such failure either kinks the trajectory or freezes it
+# outright (see git history for the blow-by-blow). This version sidesteps
+# that class of problem entirely: it's pure joint-space, driven straight
+# through RobotHandle.update_joint_targets() - the same direct-override,
+# never-fails-to-converge mechanism the shake gesture already uses
+# reliably - so move_to_ik() is never called during the dance at all.
+# Simpler, and structurally can't produce an IK error because there's no
+# IK step to fail.
 ROCK_HOLD_SECONDS = 1.0        # gesture must be held continuously this long to trigger
 DANCE_RETURN_DURATION = 1.0    # seconds; the move_to_ready() call before and after the dance
-DANCE_PERIOD_SECONDS = 3.2     # one full hip-sway cycle - slow and smooth, not frantic
-DANCE_CYCLES = 2               # total dance length = DANCE_CYCLES * DANCE_PERIOD_SECONDS
+DANCE_PERIOD_SECONDS = 2.6     # one full sway cycle - slow and smooth, not frantic
+DANCE_CYCLES = 3               # total dance length = DANCE_CYCLES * DANCE_PERIOD_SECONDS
 ROCK_COOLDOWN_SECONDS = 2.0    # ignore the gesture for this long after a dance finishes
 
-# Cartesian sway amplitudes are fractions of the *current* workspace box's
-# half-span on each axis, so a resized box scales the dance with it rather
-# than risking an amplitude tuned for one box being unreachable - or
-# barely-there - on a differently sized one. Kept modest (not pushed toward
-# the box edges the way normal tracking sometimes reaches) since every
-# Cartesian/pitch target here goes through the same move_to_ik() normal
-# tracking uses, which can fail to converge ("IK 未收敛") in marginal
-# territory - see dance_targets()'s docstring for why pitch in particular
-# stays at a constant 0 rather than moving at all.
-DANCE_LATERAL_FRAC = 0.25  # lateral (BOX_Z) - the dominant hip-sway axis
-DANCE_FORWARD_FRAC = 0.10  # forward/back (BOX_X) - secondary axis of the hip ellipse, kept small
-DANCE_BOB_FRAC = 0.10      # height (BOX_Y) - gentle float, twice per hip cycle (see dance_targets())
-
-DANCE_WRIST_AMPLITUDE_RAD = 0.15   # gentle wrist sway, phase-offset from the hips for an organic feel
+# joint1 (base yaw) swaying is the dance's main visible motion - the whole
+# arm turning gently side to side, centered on wherever the ready pose's
+# own IK solve actually put it (read back via RobotHandle.
+# current_joint_target() - see App._advance_dance - rather than assumed to
+# be 0, since that depends on the arm's mount geometry). joint1's real
+# URDF limit is +-2.8 rad, so this amplitude is a small, comfortable
+# fraction of it even before accounting for the ready-pose offset.
+DANCE_JOINT1_AMPLITUDE_RAD = 0.25
+# Wrist counter-sway, quarter-cycle out of phase with joint1 for a bit of
+# flowing counter-motion rather than the whole arm swinging as one rigid
+# block. joint6's real limit is +-3.14 rad.
+DANCE_WRIST_AMPLITUDE_RAD = 0.15
 # Gripper eases smoothly between these two (not the full GRIPPER_CLOSED/OPEN
 # range, and not a snap) - a soft relaxed-hand motion, not clapping fingers.
 DANCE_GRIPPER_LOW = 0.5
 DANCE_GRIPPER_HIGH = 1.2
-
-# Consecutive dance frames update_arm_target() is allowed to fail to
-# converge before App._advance_dance gives up and cuts the dance short
-# (straight to the closing move_to_ready()) instead of visibly sitting
-# stuck fighting an unreachable target - see _advance_dance's docstring.
-DANCE_MAX_IK_FAIL_STREAK = 8
 
 
 def init_box_defaults(ready_pose: tuple[float, float, float]) -> None:
@@ -268,64 +251,31 @@ def in_lock_zone(x_norm: float, y_norm: float) -> bool:
     return ((x_norm - cx) ** 2 + (y_norm - cy) ** 2) ** 0.5 <= LOCK_ZONE_RADIUS
 
 
-def _box_center_and_half_span(rng: tuple[float, float]) -> tuple[float, float]:
-    lo, hi = rng
-    return (lo + hi) / 2.0, (hi - lo) / 2.0
-
-
-def dance_targets(elapsed: float) -> tuple[float, float, float, float, float, float]:
+def dance_targets(elapsed: float, joint1_center: float) -> tuple[float, float, float]:
     """The "rock on" gesture easter egg's scripted little dance, as a
     function of elapsed time within the dance - the caller
     (App._advance_dance) just calls this every frame and feeds the result
-    straight to RobotHandle.update_arm_target(), same as a normal
-    hand-tracked frame would.
+    straight to RobotHandle.update_joint_targets(), same mechanism the
+    shake gesture already uses reliably. Deliberately pure joint-space,
+    not Cartesian - see the DANCE_* constants' comment above for why.
 
-    Everything is phase-locked to one fundamental angle theta (one full
-    turn per DANCE_PERIOD_SECONDS) instead of each axis running its own
-    independent period - see the DANCE_* constants' comment for why an
-    earlier per-axis-period version read as jittery rather than smooth:
-      - lateral/forward move on sin(theta)/cos(theta) - the same period,
-        90 degrees apart - which traces a smooth ellipse (real circular
-        hip motion) rather than a Lissajous path that keeps changing
-        direction unevenly.
-      - height moves at 2*theta (twice per hip cycle - a gentle float/
-        bounce, like a hula dancer's knees), quarter-cycle offset from the
-        hip ellipse so the "float" peaks roughly as the hips pass center
-        rather than syncing awkwardly with the sway extremes.
-      - the wrist eases at theta with its own phase offset, and the
-        gripper eases smoothly (not a snap) between DANCE_GRIPPER_LOW/HIGH
-        at half theta (one slow open-close per two hip cycles).
+    joint1 (the whole arm swaying side to side - the dance's main visible
+    motion) and joint6 (a gentler wrist counter-sway, a quarter-cycle out
+    of phase so it doesn't move as one rigid block with joint1) share one
+    fundamental period for a single coherent motion rather than several
+    independent wobbles beating against each other. The gripper eases
+    smoothly (never snaps) between DANCE_GRIPPER_LOW/HIGH at half that
+    frequency - one slow open-close per two sway cycles.
 
-    pitch stays a constant 0 (the ready pose's own orientation) rather
-    than moving at all - an earlier version swung it in lockstep with the
-    height float (both peaking together), which is the *opposite* of how
-    normal hand-tracked control ever correlates them (hand_to_height_and_
-    tilt only ever increases tilt as height *decreases* - "reaching down
-    for something on a table"). That "high + tilted forward" combination
-    is a pose IK is never exercised against during normal tracking, and
-    it produced real "IK 未收敛" (did-not-converge) failures live - not
-    just theoretical risk. Every other value here (forward/lateral/height)
-    still goes through the same move_to_ik() normal tracking uses, so
-    amplitudes are kept modest for the same convergence-reliability
-    reason; see DANCE_MAX_IK_FAIL_STREAK for the fallback if a target
-    still fails to converge despite that.
-
-    Returns (forward_x, lateral_y, height_z, pitch, joint6, gripper).
+    Returns (joint1, joint6, gripper).
     """
     theta = 2.0 * math.pi * elapsed / DANCE_PERIOD_SECONDS
 
-    cf, hf = _box_center_and_half_span(BOX_X_RANGE)
-    cl, hl = _box_center_and_half_span(BOX_Z_RANGE)
-    ch, hh = _box_center_and_half_span(BOX_Y_RANGE)
-
-    lateral = cl + DANCE_LATERAL_FRAC * hl * math.sin(theta)
-    forward = cf + DANCE_FORWARD_FRAC * hf * math.cos(theta)
-    height = ch + DANCE_BOB_FRAC * hh * math.sin(2.0 * theta + math.pi / 2.0)
-    pitch = 0.0
-    joint6 = DANCE_WRIST_AMPLITUDE_RAD * math.sin(theta + math.pi / 4.0)
+    joint1 = joint1_center + DANCE_JOINT1_AMPLITUDE_RAD * math.sin(theta)
+    joint6 = DANCE_WRIST_AMPLITUDE_RAD * math.sin(theta + math.pi / 2.0)
     grip_t = 0.5 + 0.5 * math.sin(theta / 2.0)  # eases 0..1, half theta -> slow
     gripper = DANCE_GRIPPER_LOW + (DANCE_GRIPPER_HIGH - DANCE_GRIPPER_LOW) * grip_t
-    return forward, lateral, height, pitch, joint6, gripper
+    return joint1, joint6, gripper
 
 
 def hand_speed(prev_xy: tuple[float, float], curr_xy: tuple[float, float], dt: float) -> float:
