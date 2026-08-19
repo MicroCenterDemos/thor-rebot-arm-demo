@@ -26,10 +26,23 @@ back after the fact) instead of a hand-derived value - see
 ## Run
 
 The CAN interface has to be up and pointed at the right adapter *before*
-`app.py` - it won't do this for you, and if it's wrong you'll see
+`app.py`. As of 2026-08-19 this is automatic on this machine: udev pins
+the PCAN-USB adapter to the fixed name `can_arm` and systemd-networkd
+brings it up at the correct bitrate on every boot/replug, so you can
+normally just run:
+
+```bash
+conda activate handteleop
+python app.py                # default camera index 0
+python app.py --camera 1     # if your webcam isn't /dev/video0
+```
+
+If the automatic setup isn't installed on a given machine, or you see
 `clear_error failed: control ack timeout` and a wall of `socketcan write
-failed` errors. See **[CAN_SETUP.md](CAN_SETUP.md)** for the full
-checklist/troubleshooting guide; short version:
+failed` errors, the interface isn't up/pointed correctly. See
+**[CAN_SETUP.md](CAN_SETUP.md)** for the full automatic-setup
+install/verify steps and manual fallback checklist; short version of the
+manual fallback:
 
 ```bash
 ip -details link show type can          # find the real adapter (parentbus usb, not mttcan)
@@ -37,9 +50,6 @@ sudo ip link set can0 up type can bitrate 1000000   # substitute the real name
 conda activate handteleop
 motorbridge-cli scan --vendor robstride --transport socketcan --channel can0 --start-id 1 --end-id 8
 # expect: scan done: 7 motor(s) found - if not, see CAN_SETUP.md before going further
-
-python app.py                # default camera index 0
-python app.py --camera 1     # if your webcam isn't /dev/video0
 ```
 
 **ENABLE** clears any latched motor faults, connects, energizes, and moves

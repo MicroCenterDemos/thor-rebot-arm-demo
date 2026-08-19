@@ -2,16 +2,34 @@
 
 ## Startup checklist (every boot, before `python app.py`)
 
+As of 2026-08-19 this is automatic - see "Automatic setup" below. The
+adapter is pinned by udev to the fixed name `can_arm` and brought up at
+1,000,000 bps by systemd-networkd on every boot/replug, and
+`rebotarm_rs.yaml` points at `can_arm`. You should just be able to run:
+
+```bash
+conda activate handteleop
+cd ~/rebot_hand_teleop
+python app.py
+```
+
+If that fails, fall back to the manual checklist to isolate the problem:
+
 ```bash
 # 1. Confirm which interface is the real PCAN-USB adapter right now - it is
-#    NOT guaranteed to be the same name every boot. See "USB CAN interface
-#    renumbering" below for why.
+#    NOT guaranteed to be the same name every boot if the automatic setup
+#    below isn't installed/working. See "USB CAN interface renumbering"
+#    below for why.
 ip -details link show type can
 ```
 Look through the output for the interface whose details include
 `parentbus usb` - that's the real PEAK PCAN-USB adapter, wired to the arm.
 One reporting `parentbus platform ... mttcan` is the Thor's own onboard CAN
 controller, which is NOT wired to anything - ignore it even if it's UP.
+With the automatic setup installed, this interface should already be named
+`can_arm` and already be UP at the right bitrate - if it's showing up as
+`can0`/`can2`/etc instead, the udev rule isn't installed or didn't fire
+(see "Automatic setup").
 
 ```bash
 # 2. Bring the real adapter up at 1,000,000 bps - confirmed correct for this
@@ -27,7 +45,8 @@ Expect `scan done: 7 motor(s) found`. If you get 0, work through
 "What can go wrong" below before touching the app.
 
 ```bash
-# 4. If the interface name from step 1 isn't can0, update
+# 4. If the interface name from step 1 isn't can_arm, either fix the
+#    automatic setup (preferred) or temporarily update
 #    third_party/reBotArm_control_py/config/rebotarm_rs.yaml's `channel:`
 #    line to match (see "Keeping the app in sync" below). Then:
 cd ~/rebot_hand_teleop
@@ -106,23 +125,64 @@ own onboard (unwired) controller, and the real adapter had shifted to
 `can0`. Nothing about the arm or the adapter changed - only the name Linux
 assigned to it.
 
-**Always confirm with `ip -details link show type can` (checking
-`parentdev`) rather than assuming a name still refers to the same
-hardware, especially after any reboot or USB replug.**
+**Without the automatic setup below, always confirm with
+`ip -details link show type can` (checking `parentdev`) rather than
+assuming a name still refers to the same hardware, especially after any
+reboot or USB replug.**
 
-The durable fix, not yet done, is a udev rule that pins this specific
-adapter (matched by its USB serial number, not port/enumeration order) to
-a fixed interface name regardless of boot order. Worth setting up if this
-recurs.
+## Automatic setup (installed 2026-08-19)
+
+This adapter has no USB serial string (`lsusb`/`udevadm` show
+`idVendor=0c72 idProduct=000c`, product `XCAN-USB`, no serial), but it's
+the only device with that vendor/product ID on this box, so matching on
+those IDs is sufficient and reliable.
+
+Two files make this automatic:
+
+**`/etc/udev/rules.d/71-can-arm.rules`** - renames whichever `canX` the
+kernel assigns the real adapter to a fixed name, `can_arm`, on every USB
+add event:
+```
+SUBSYSTEM=="net", ACTION=="add", SUBSYSTEMS=="usb", ATTRS{idVendor}=="0c72", ATTRS{idProduct}=="000c", NAME="can_arm"
+```
+
+**`/etc/systemd/network/70-can-arm.network`** - systemd-networkd is
+already active/enabled on this box (confirmed via `systemctl is-active
+systemd-networkd`) and auto-manages any interface a `.network` file
+matches, so this brings `can_arm` up at the correct bitrate on every boot
+and every replug, no manual `ip link set` ever needed:
+```
+[Match]
+Name=can_arm
+
+[CAN]
+BitRate=1000000
+```
+
+NetworkManager is also active on this box but leaves all `can*` devices
+`unmanaged` by default (confirmed via `nmcli device status`), so there's
+no conflict between the two.
+
+After installing/changing either file: `sudo udevadm control
+--reload-rules && sudo systemctl restart systemd-networkd`, then unplug
+and replug the adapter's USB cable (or reboot) so udev reprocesses the add
+event under the new rule - a live rename of an already-up interface
+generally won't take effect without a fresh add event.
+
+If `can_arm` isn't showing up after a replug/reboot, check
+`udevadm control --reload-rules` actually ran, and check `journalctl -u
+systemd-networkd` for `.network` parse errors.
 
 ## Keeping the app in sync
 
 `robot_control.py` connects via whatever `channel:` is set in
 `third_party/reBotArm_control_py/config/rebotarm_rs.yaml` (the vendored
-control library's config, not this project's own files). If the real
-interface name ever changes, update that line to match - `app.py` will
-otherwise fail to connect with `clear_error failed: control ack timeout`
-followed by a cascade of `socketcan write failed: No buffer space
-available (os error 105)`, which looks alarming but is just this same
-"pointed at the wrong/unwired interface" problem surfacing through the
-app instead of a raw CAN test.
+control library's config, not this project's own files). With the
+automatic setup above installed, this should always be `channel: can_arm`
+and never need touching again. If you ever bypass the automatic setup
+(e.g. temporarily pointing at a raw `can0`/`can2`/etc for debugging) and
+forget to change it back, `app.py` will fail to connect with
+`clear_error failed: control ack timeout` followed by a cascade of
+`socketcan write failed: No buffer space available (os error 105)`, which
+looks alarming but is just this same "pointed at the wrong/unwired
+interface" problem surfacing through the app instead of a raw CAN test.
