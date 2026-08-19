@@ -153,17 +153,27 @@ ROCK_COOLDOWN_SECONDS = 2.0    # ignore the gesture for this long after a dance 
 # Cartesian sway amplitudes are fractions of the *current* workspace box's
 # half-span on each axis, so a resized box scales the dance with it rather
 # than risking an amplitude tuned for one box being unreachable - or
-# barely-there - on a differently sized one.
-DANCE_LATERAL_FRAC = 0.35  # lateral (BOX_Z) - the dominant hip-sway axis
-DANCE_FORWARD_FRAC = 0.20  # forward/back (BOX_X) - secondary axis of the hip ellipse
-DANCE_BOB_FRAC = 0.20      # height (BOX_Y) - gentle float, twice per hip cycle (see dance_targets())
+# barely-there - on a differently sized one. Kept modest (not pushed toward
+# the box edges the way normal tracking sometimes reaches) since every
+# Cartesian/pitch target here goes through the same move_to_ik() normal
+# tracking uses, which can fail to converge ("IK 未收敛") in marginal
+# territory - see dance_targets()'s docstring for why pitch in particular
+# stays at a constant 0 rather than moving at all.
+DANCE_LATERAL_FRAC = 0.25  # lateral (BOX_Z) - the dominant hip-sway axis
+DANCE_FORWARD_FRAC = 0.10  # forward/back (BOX_X) - secondary axis of the hip ellipse, kept small
+DANCE_BOB_FRAC = 0.10      # height (BOX_Y) - gentle float, twice per hip cycle (see dance_targets())
 
-DANCE_PITCH_AMPLITUDE_RAD = 0.08   # subtle nod, synced to the height bob
 DANCE_WRIST_AMPLITUDE_RAD = 0.15   # gentle wrist sway, phase-offset from the hips for an organic feel
 # Gripper eases smoothly between these two (not the full GRIPPER_CLOSED/OPEN
 # range, and not a snap) - a soft relaxed-hand motion, not clapping fingers.
 DANCE_GRIPPER_LOW = 0.5
 DANCE_GRIPPER_HIGH = 1.2
+
+# Consecutive dance frames update_arm_target() is allowed to fail to
+# converge before App._advance_dance gives up and cuts the dance short
+# (straight to the closing move_to_ready()) instead of visibly sitting
+# stuck fighting an unreachable target - see _advance_dance's docstring.
+DANCE_MAX_IK_FAIL_STREAK = 8
 
 
 def init_box_defaults(ready_pose: tuple[float, float, float]) -> None:
@@ -278,13 +288,27 @@ def dance_targets(elapsed: float) -> tuple[float, float, float, float, float, fl
         90 degrees apart - which traces a smooth ellipse (real circular
         hip motion) rather than a Lissajous path that keeps changing
         direction unevenly.
-      - height/pitch move at 2*theta (twice per hip cycle - a gentle
-        float/bounce, like a hula dancer's knees), quarter-cycle offset
-        from the hip ellipse so the "float" peaks roughly as the hips
-        pass center rather than syncing awkwardly with the sway extremes.
+      - height moves at 2*theta (twice per hip cycle - a gentle float/
+        bounce, like a hula dancer's knees), quarter-cycle offset from the
+        hip ellipse so the "float" peaks roughly as the hips pass center
+        rather than syncing awkwardly with the sway extremes.
       - the wrist eases at theta with its own phase offset, and the
         gripper eases smoothly (not a snap) between DANCE_GRIPPER_LOW/HIGH
         at half theta (one slow open-close per two hip cycles).
+
+    pitch stays a constant 0 (the ready pose's own orientation) rather
+    than moving at all - an earlier version swung it in lockstep with the
+    height float (both peaking together), which is the *opposite* of how
+    normal hand-tracked control ever correlates them (hand_to_height_and_
+    tilt only ever increases tilt as height *decreases* - "reaching down
+    for something on a table"). That "high + tilted forward" combination
+    is a pose IK is never exercised against during normal tracking, and
+    it produced real "IK 未收敛" (did-not-converge) failures live - not
+    just theoretical risk. Every other value here (forward/lateral/height)
+    still goes through the same move_to_ik() normal tracking uses, so
+    amplitudes are kept modest for the same convergence-reliability
+    reason; see DANCE_MAX_IK_FAIL_STREAK for the fallback if a target
+    still fails to converge despite that.
 
     Returns (forward_x, lateral_y, height_z, pitch, joint6, gripper).
     """
@@ -297,7 +321,7 @@ def dance_targets(elapsed: float) -> tuple[float, float, float, float, float, fl
     lateral = cl + DANCE_LATERAL_FRAC * hl * math.sin(theta)
     forward = cf + DANCE_FORWARD_FRAC * hf * math.cos(theta)
     height = ch + DANCE_BOB_FRAC * hh * math.sin(2.0 * theta + math.pi / 2.0)
-    pitch = DANCE_PITCH_AMPLITUDE_RAD * math.sin(2.0 * theta + math.pi / 2.0)
+    pitch = 0.0
     joint6 = DANCE_WRIST_AMPLITUDE_RAD * math.sin(theta + math.pi / 4.0)
     grip_t = 0.5 + 0.5 * math.sin(theta / 2.0)  # eases 0..1, half theta -> slow
     gripper = DANCE_GRIPPER_LOW + (DANCE_GRIPPER_HIGH - DANCE_GRIPPER_LOW) * grip_t

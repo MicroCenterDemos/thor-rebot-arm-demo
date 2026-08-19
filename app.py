@@ -246,6 +246,7 @@ class App:
         self.dance_phase: str | None = None  # None | "return1" | "dancing" | "return2"
         self.dance_phase_start: float | None = None
         self.dance_cooldown_until: float = 0.0
+        self._dance_ik_fail_streak: int = 0
 
         self.pending_action: str | None = None
 
@@ -511,6 +512,7 @@ class App:
         self.robot.move_to_ready(duration=mapping.DANCE_RETURN_DURATION)
         self.dance_phase = "return1"
         self.dance_phase_start = now
+        self._dance_ik_fail_streak = 0
         return True
 
     def _advance_dance(self, now: float) -> None:
@@ -519,7 +521,18 @@ class App:
         the same Cartesian-IK path (and the same MAX_STEP_M/MAX_ROT_STEP_RAD
         step clamps) normal hand-tracked frames use, just fed a scripted
         trajectory instead of the hand's - so a dance can never ask for
-        anything more aggressive than tracking already safely allows."""
+        anything more aggressive than tracking already safely allows.
+
+        update_arm_target() returning False means move_to_ik() failed to
+        converge for that frame's target - when that happens it leaves the
+        arm's actual commanded target untouched (see its own docstring),
+        but mapping.dance_targets() keeps advancing with real elapsed
+        time regardless of success, so a failure streak would otherwise
+        look like the arm "getting stuck" holding its last good pose while
+        the target it's chasing keeps sliding further away, then jumping
+        once it reconverges. mapping.DANCE_MAX_IK_FAIL_STREAK consecutive
+        failures cuts the dance short (straight to the closing
+        move_to_ready()) instead of visibly fighting it."""
         elapsed = now - self.dance_phase_start
         if self.dance_phase == "return1":
             if elapsed >= mapping.DANCE_RETURN_DURATION:
@@ -533,7 +546,11 @@ class App:
                 self.dance_phase, self.dance_phase_start = "return2", now
                 return
             fwd, lat, hgt, pitch, j6, grip = mapping.dance_targets(elapsed)
-            self.robot.update_arm_target(fwd, lat, hgt, pitch, j6, grip)
+            reached = self.robot.update_arm_target(fwd, lat, hgt, pitch, j6, grip)
+            self._dance_ik_fail_streak = 0 if reached else self._dance_ik_fail_streak + 1
+            if self._dance_ik_fail_streak >= mapping.DANCE_MAX_IK_FAIL_STREAK:
+                self.robot.move_to_ready(duration=mapping.DANCE_RETURN_DURATION)
+                self.dance_phase, self.dance_phase_start = "return2", now
             return
 
         if self.dance_phase == "return2":
