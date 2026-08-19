@@ -23,6 +23,19 @@ planar, just fed whatever joint1 the IK solve actually landed on (read
 back after the fact) instead of a hand-derived value - see
 `robot_control.update_arm_target()`'s docstring for the full reasoning.
 
+**Easter eggs:** hold either gesture for about a second while the arm is
+enabled and the arm returns to ready, plays a scripted sequence, and returns
+to ready again. Both work from either READY or TRACKING, and drop the engage
+gate afterward (hand has to go back in the lock zone to resume tracking),
+same as any other return-to-ready.
+- 🖕 Middle finger (other fingers curled) → shakes its wrist side to side
+  like shaking its head "no." See `App._update_gesture_egg`/`_advance_shake`
+  in `app.py` and `rude_gesture` in `hand_tracking.py`.
+- 🤘 "Rock on" (thumb + pinky extended, others curled) → a little dance:
+  sway/bob/nod around the workspace box's center + a wrist wiggle + gripper
+  claps. See `App._update_rock_egg`/`_advance_dance` in `app.py`,
+  `mapping.dance_targets()`, and `rock_gesture` in `hand_tracking.py`.
+
 ## Run
 
 The CAN interface has to be up and pointed at the right adapter *before*

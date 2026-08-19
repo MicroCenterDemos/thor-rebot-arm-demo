@@ -37,6 +37,8 @@ wrong way; most of them have already needed it once.
 """
 from __future__ import annotations
 
+import math
+
 # -- workspace box: overwritten by init_box_defaults() once the arm's real
 # ready pose is known (see app.py); these are just import-time fallbacks.
 BOX_X_RANGE = (0.25, 0.40)  # meters, forward reach
@@ -102,6 +104,49 @@ RAPID_MOVE_THRESHOLD = 1.4
 # -- ready pose: offset from the arm's q=0 end-effector position ------------
 READY_FORWARD_OFFSET = 0.0508  # ~2 inches, meters
 READY_RAISE_OFFSET = 0.0508    # ~2 inches, meters
+
+# -- easter egg: sustained "middle finger" gesture -> scripted "no-no" -------
+# rebuke (return to ready, shake joint6/wrist-roll side to side, return to
+# ready again). See App._update_gesture_egg/_advance_shake in app.py.
+GESTURE_HOLD_SECONDS = 1.0     # gesture must be held continuously this long to trigger
+SHAKE_RETURN_DURATION = 1.0    # seconds; the move_to_ready() call before and after the shake
+SHAKE_AMPLITUDE_RAD = 0.3      # joint6 swing either side of 0 - kept inside
+                                # RobotHandle.MAX_ROT_STEP_RAD's per-frame slew
+                                # clamp at SHAKE_PERIOD_SECONDS below so the
+                                # clamp doesn't fight/reshape the sine itself
+SHAKE_PERIOD_SECONDS = 1.0     # seconds per full left-right-left cycle
+SHAKE_CYCLES = 3
+SHAKE_COOLDOWN_SECONDS = 2.0   # ignore the gesture for this long after a shake finishes
+
+# -- easter egg: "rock on" gesture (thumb + pinky extended, others curled)
+# -> a scripted little dance, then back to ready. See
+# App._update_rock_egg/_advance_dance in app.py and dance_targets() below.
+ROCK_HOLD_SECONDS = 1.0        # gesture must be held continuously this long to trigger
+DANCE_RETURN_DURATION = 1.0    # seconds; the move_to_ready() call before and after the dance
+DANCE_DURATION_SECONDS = 6.0
+ROCK_COOLDOWN_SECONDS = 2.0    # ignore the gesture for this long after a dance finishes
+
+# Cartesian sway/bob/nod amplitudes are fractions of the *current* workspace
+# box's half-span on each axis (so a resized box scales the dance with it,
+# rather than risking an amplitude tuned for one box being unreachable -or
+# barely-there- on a very differently sized one), each on its own period so
+# the three axes drift in and out of phase instead of moving as one block.
+# Picked, together with the periods below, to keep peak Cartesian speed
+# under RobotHandle.MAX_STEP_M's per-frame clamp (~0.25 m/s at 25fps) with
+# the *default* box - like the shake's wrist amplitude/period, a much
+# bigger custom box just means the clamp (never removed) reshapes the
+# motion rather than the dance ever exceeding it.
+DANCE_SWAY_FRAC = 0.35   # lateral (BOX_Z)
+DANCE_SWAY_PERIOD = 1.4
+DANCE_BOB_FRAC = 0.35    # height (BOX_Y)
+DANCE_BOB_PERIOD = 0.9
+DANCE_NOD_FRAC = 0.35    # forward/back (BOX_X)
+DANCE_NOD_PERIOD = 1.6
+
+DANCE_PITCH_AMPLITUDE_RAD = 0.15  # subtle "head bob" tilt, synced to the height bob
+DANCE_WRIST_AMPLITUDE_RAD = 0.3   # same cap reasoning as SHAKE_AMPLITUDE_RAD
+DANCE_WRIST_PERIOD = 1.0
+DANCE_CLAP_PERIOD = 0.5           # gripper open/close "clap"
 
 
 def init_box_defaults(ready_pose: tuple[float, float, float]) -> None:
@@ -194,6 +239,39 @@ def hand_to_gripper(pinch_norm: float) -> float:
 def in_lock_zone(x_norm: float, y_norm: float) -> bool:
     cx, cy = LOCK_ZONE_CENTER
     return ((x_norm - cx) ** 2 + (y_norm - cy) ** 2) ** 0.5 <= LOCK_ZONE_RADIUS
+
+
+def _box_center_and_half_span(rng: tuple[float, float]) -> tuple[float, float]:
+    lo, hi = rng
+    return (lo + hi) / 2.0, (hi - lo) / 2.0
+
+
+def _wave(t: float, period: float) -> float:
+    return math.sin(2.0 * math.pi * t / period)
+
+
+def dance_targets(elapsed: float) -> tuple[float, float, float, float, float, float]:
+    """The "rock on" gesture easter egg's scripted little dance: a lateral
+    sway + height bob + forward/back nod (see the DANCE_* constants above
+    for why the amplitudes are box-relative), a wrist wiggle, and a
+    gripper "clap" - all as a function of elapsed time within the dance,
+    so the caller (App._advance_dance) just calls this every frame and
+    feeds the result straight to RobotHandle.update_arm_target(), same as
+    a normal hand-tracked frame would.
+
+    Returns (forward_x, lateral_y, height_z, pitch, joint6, gripper).
+    """
+    cf, hf = _box_center_and_half_span(BOX_X_RANGE)
+    cl, hl = _box_center_and_half_span(BOX_Z_RANGE)
+    ch, hh = _box_center_and_half_span(BOX_Y_RANGE)
+
+    forward = cf + DANCE_NOD_FRAC * hf * _wave(elapsed, DANCE_NOD_PERIOD)
+    lateral = cl + DANCE_SWAY_FRAC * hl * _wave(elapsed, DANCE_SWAY_PERIOD)
+    height = ch + DANCE_BOB_FRAC * hh * _wave(elapsed, DANCE_BOB_PERIOD)
+    pitch = DANCE_PITCH_AMPLITUDE_RAD * _wave(elapsed, DANCE_BOB_PERIOD)
+    joint6 = DANCE_WRIST_AMPLITUDE_RAD * _wave(elapsed, DANCE_WRIST_PERIOD)
+    gripper = GRIPPER_OPEN if _wave(elapsed, DANCE_CLAP_PERIOD) > 0 else GRIPPER_CLOSED
+    return forward, lateral, height, pitch, joint6, gripper
 
 
 def hand_speed(prev_xy: tuple[float, float], curr_xy: tuple[float, float], dt: float) -> float:

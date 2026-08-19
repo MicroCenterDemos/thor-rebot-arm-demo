@@ -18,6 +18,17 @@ edges via the box icon, upper right):
 joint1 (base yaw) and joint5 (kept planar) are solved/derived automatically
 from the above - see robot_control.update_arm_target().
 
+Easter eggs (either works from READY or TRACKING, and drops the engage gate
+afterward - see App._update_gesture_egg/_advance_shake and
+_update_rock_egg/_advance_dance):
+  - Hold up a middle finger (others curled) for a second and the arm returns
+    to ready, shakes its wrist side to side like shaking its head "no", and
+    returns to ready again.
+  - Hold up "rock on" (thumb + pinky extended, others curled) for a second
+    and the arm returns to ready, does a scripted little dance (sway/bob/nod
+    + wrist wiggle + gripper claps - see mapping.dance_targets()), and
+    returns to ready again.
+
 Run:
     conda activate handteleop
     python app.py [--camera 0]
@@ -54,7 +65,7 @@ from mapping import (
     EmaSmoother, hand_scale_to_forward, hand_to_gripper,
     hand_to_height_and_tilt, hand_to_joint6, hand_to_lateral,
 )
-from robot_control import RobotHandle
+from robot_control import RobotHandle, JOINT6_IDX
 from settings_panel import SettingsPanel
 from ui_layout import BASE_BORDER_THICKNESS, BASE_STRIPE_WIDTH, SAFE_MARGIN
 
@@ -224,6 +235,18 @@ class App:
         self._grip = 0.0
         self._reached = True
 
+        # "rude gesture" easter egg state - see _update_gesture_egg/_advance_shake
+        self.gesture_hold_start: float | None = None
+        self.shake_phase: str | None = None  # None | "return1" | "shaking" | "return2"
+        self.shake_phase_start: float | None = None
+        self.shake_cooldown_until: float = 0.0
+
+        # "rock on" easter egg state - see _update_rock_egg/_advance_dance
+        self.rock_hold_start: float | None = None
+        self.dance_phase: str | None = None  # None | "return1" | "dancing" | "return2"
+        self.dance_phase_start: float | None = None
+        self.dance_cooldown_until: float = 0.0
+
         self.pending_action: str | None = None
 
     def _apply_render_size(self, w: int, h: int) -> None:
@@ -382,8 +405,144 @@ class App:
         self._reached = reached
         return True
 
+    # -- "rude gesture" easter egg ---------------------------------------
+    def _update_gesture_egg(self, obs, now: float) -> bool:
+        """Sustained "middle finger" gesture -> the arm returns to ready,
+        shakes its wrist (joint6) side to side like shaking its head "no",
+        then returns to ready again. Works from either READY or TRACKING
+        (dropping the engage gate, same as any other return-to-ready - the
+        hand has to be re-presented in the lock zone afterward), takes over
+        the arm entirely while active, and won't re-trigger for
+        SHAKE_COOLDOWN_SECONDS after finishing. Returns True while it owns
+        control this frame, telling run() to skip _update_control."""
+        if not self.robot.connected:
+            self.gesture_hold_start = None
+            self.shake_phase = None
+            return False
+
+        if self.shake_phase is not None:
+            self._advance_shake(now)
+            return True
+
+        if now < self.shake_cooldown_until:
+            return False
+
+        gesture_now = obs.present and obs.matches_target and obs.rude_gesture
+        if not gesture_now:
+            self.gesture_hold_start = None
+            return False
+        if self.gesture_hold_start is None:
+            self.gesture_hold_start = now
+        if now - self.gesture_hold_start < mapping.GESTURE_HOLD_SECONDS:
+            return False  # held, but not long enough yet - no control action
+
+        self.gesture_hold_start = None
+        self._reset_gate()
+        self.robot.move_to_ready(duration=mapping.SHAKE_RETURN_DURATION)
+        self.shake_phase = "return1"
+        self.shake_phase_start = now
+        return True
+
+    def _advance_shake(self, now: float) -> None:
+        """One tick of whichever shake phase is active. joint6 is chosen
+        deliberately over joint1 (base yaw): it's already part of the
+        codebase's established direct-override pattern (update_arm_target
+        does the same thing every frame for the planar-keeping joint5/6
+        override), with a known-safe center (0.0, same as the ready pose's
+        own orientation) and no dependency on reading back an IK solve
+        that might not have landed yet - unlike joint1, which the app
+        deliberately stopped commanding directly (see mapping.py's
+        docstring) after exactly this class of drift/race issue."""
+        elapsed = now - self.shake_phase_start
+        if self.shake_phase == "return1":
+            if elapsed >= mapping.SHAKE_RETURN_DURATION:
+                self.shake_phase, self.shake_phase_start = "shaking", now
+            return
+
+        if self.shake_phase == "shaking":
+            shake_duration = mapping.SHAKE_CYCLES * mapping.SHAKE_PERIOD_SECONDS
+            if elapsed >= shake_duration:
+                self.robot.update_joint_targets({JOINT6_IDX: 0.0}, gripper=0.0)
+                self.robot.move_to_ready(duration=mapping.SHAKE_RETURN_DURATION)
+                self.shake_phase, self.shake_phase_start = "return2", now
+                return
+            j6 = mapping.SHAKE_AMPLITUDE_RAD * np.sin(2 * np.pi * elapsed / mapping.SHAKE_PERIOD_SECONDS)
+            self.robot.update_joint_targets({JOINT6_IDX: float(j6)}, gripper=0.0)
+            return
+
+        if self.shake_phase == "return2":
+            if elapsed >= mapping.SHAKE_RETURN_DURATION:
+                self.shake_phase, self.shake_phase_start = None, None
+                self.shake_cooldown_until = now + mapping.SHAKE_COOLDOWN_SECONDS
+            return
+
+    # -- "rock on" easter egg --------------------------------------------
+    def _update_rock_egg(self, obs, now: float) -> bool:
+        """Sustained "rock on" gesture (thumb + pinky extended) -> the arm
+        returns to ready, does a scripted little dance (see
+        mapping.dance_targets()), then returns to ready again. Same
+        shape/reasoning as _update_gesture_egg, just a different trigger
+        and a dance instead of a shake - see that method's docstring for
+        the parts that carry over unchanged (works from READY or TRACKING,
+        drops the engage gate, cooldown against instant re-trigger)."""
+        if not self.robot.connected:
+            self.rock_hold_start = None
+            self.dance_phase = None
+            return False
+
+        if self.dance_phase is not None:
+            self._advance_dance(now)
+            return True
+
+        if now < self.dance_cooldown_until:
+            return False
+
+        gesture_now = obs.present and obs.matches_target and obs.rock_gesture
+        if not gesture_now:
+            self.rock_hold_start = None
+            return False
+        if self.rock_hold_start is None:
+            self.rock_hold_start = now
+        if now - self.rock_hold_start < mapping.ROCK_HOLD_SECONDS:
+            return False
+
+        self.rock_hold_start = None
+        self._reset_gate()
+        self.robot.move_to_ready(duration=mapping.DANCE_RETURN_DURATION)
+        self.dance_phase = "return1"
+        self.dance_phase_start = now
+        return True
+
+    def _advance_dance(self, now: float) -> None:
+        """One tick of whichever dance phase is active. "dancing" drives
+        the arm through mapping.dance_targets() via update_arm_target() -
+        the same Cartesian-IK path (and the same MAX_STEP_M/MAX_ROT_STEP_RAD
+        step clamps) normal hand-tracked frames use, just fed a scripted
+        trajectory instead of the hand's - so a dance can never ask for
+        anything more aggressive than tracking already safely allows."""
+        elapsed = now - self.dance_phase_start
+        if self.dance_phase == "return1":
+            if elapsed >= mapping.DANCE_RETURN_DURATION:
+                self.dance_phase, self.dance_phase_start = "dancing", now
+            return
+
+        if self.dance_phase == "dancing":
+            if elapsed >= mapping.DANCE_DURATION_SECONDS:
+                self.robot.move_to_ready(duration=mapping.DANCE_RETURN_DURATION)
+                self.dance_phase, self.dance_phase_start = "return2", now
+                return
+            fwd, lat, hgt, pitch, j6, grip = mapping.dance_targets(elapsed)
+            self.robot.update_arm_target(fwd, lat, hgt, pitch, j6, grip)
+            return
+
+        if self.dance_phase == "return2":
+            if elapsed >= mapping.DANCE_RETURN_DURATION:
+                self.dance_phase, self.dance_phase_start = None, None
+                self.dance_cooldown_until = now + mapping.ROCK_COOLDOWN_SECONDS
+            return
+
     def _draw_gate_guide(self, frame, obs, now: float) -> None:
-        if not self.robot.connected or self.engaged:
+        if not self.robot.connected or self.engaged or self.shake_phase is not None or self.dance_phase is not None:
             return
         if self.lock_started is not None:
             progress = min(1.0, (now - self.lock_started) / mapping.LOCK_IN_SECONDS)
@@ -425,16 +584,26 @@ class App:
                         cv2.FONT_HERSHEY_SIMPLEX, 0.42 * self.ui_scale, (0, 165, 255),
                         max(1, self._scale_px(1)), cv2.LINE_AA)
 
-    def _state_str(self) -> str:
+    def _state_str(self, now: float) -> str:
         if not self.robot.connected:
             return "DISABLED"
+        if self.shake_phase is not None:
+            return "...NO. (rebuking rude gesture)"
+        if self.gesture_hold_start is not None:
+            held = now - self.gesture_hold_start
+            return f"...really? hold still... {held:.1f}/{mapping.GESTURE_HOLD_SECONDS:.1f}s"
+        if self.dance_phase is not None:
+            return "\\o/ (dancing)"
+        if self.rock_hold_start is not None:
+            held = now - self.rock_hold_start
+            return f"...rock on? hold still... {held:.1f}/{mapping.ROCK_HOLD_SECONDS:.1f}s"
         if self.engaged:
             return "TRACKING"
         if self.lock_started is not None:
             return "READY (hold still to unlock...)"
         return f"READY (put {self.settings.want_handedness.lower()} hand in the circle)"
 
-    def _draw_hud(self, frame, obs, has_target: bool, fps: float) -> None:
+    def _draw_hud(self, frame, obs, has_target: bool, fps: float, now: float) -> None:
         if obs.present:
             tag = "OK" if obs.matches_target else "WRONG HAND"
             hand_str = f"YES ({obs.handedness} {obs.handedness_score:.2f}) [{tag}]"
@@ -442,7 +611,7 @@ class App:
             hand_str = "no"
         lines = [
             f"FPS: {fps:4.1f}   hand: {hand_str}",
-            f"state: {self._state_str()}"
+            f"state: {self._state_str(now)}"
             + (f"   ERROR: {self.robot.last_error}" if self.robot.last_error else ""),
         ]
         if has_target:
@@ -547,11 +716,27 @@ class App:
 
                 canvas = self._compose_canvas(frame)
 
-                has_target = self._update_control(obs, now)
+                # The easter eggs get first look: while either owns the arm
+                # (return-to-ready / shake-or-dance / return-to-ready),
+                # normal tracking control must not also run this frame -
+                # they'd fight over the same targets. `or`'s short-circuit
+                # also keeps the two eggs mutually exclusive for free: if
+                # _update_gesture_egg is mid-shake it returns True and
+                # _update_rock_egg is never even called that frame (and
+                # vice versa) - a gesture-shaped check for the *other*
+                # trigger can't sneak in and start a second sequence on top
+                # of one already running. has_target (drives the HUD's
+                # fwd/lat/hgt/... line) deliberately stays False while
+                # either egg is active - self._fwd/_lat/etc are stale
+                # last-tracked values then, not what's actually happening
+                # (a scripted shake/dance), so showing them would be
+                # misleading rather than informative.
+                gesture_active = self._update_gesture_egg(obs, now) or self._update_rock_egg(obs, now)
+                has_target = False if gesture_active else self._update_control(obs, now)
                 self._draw_gate_guide(canvas, obs, now)
 
                 self._draw_buttons(canvas)
-                self._draw_hud(canvas, obs, has_target, fps)
+                self._draw_hud(canvas, obs, has_target, fps, now)
                 self.settings.draw(canvas)
                 self.box_editor.draw(canvas)
                 self.presets.draw(canvas)

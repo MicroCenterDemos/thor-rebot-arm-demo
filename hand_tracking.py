@@ -30,6 +30,27 @@ HAND_CONNECTIONS = [
 ]
 
 WRIST, THUMB_TIP, INDEX_TIP, INDEX_MCP, MIDDLE_MCP, PINKY_MCP = 0, 4, 8, 5, 9, 17
+INDEX_PIP, MIDDLE_TIP, MIDDLE_PIP, RING_TIP, RING_PIP, PINKY_TIP, PINKY_PIP = 6, 12, 10, 16, 14, 20, 18
+THUMB_IP = 3  # thumb's own "pip"-equivalent joint, for _finger_extension()
+
+# -- gesture detection (both rotation-invariant by design - distance ratios,
+# not y-coordinate comparison - since this app already treats in-plane
+# wrist twist as a real control input (rotation_rad), so a gesture needs to
+# register whether or not the hand happens to be twisted when it's thrown).
+# See _finger_extension() for the metric.
+_EXTENDED_RATIO = 1.2   # tip notably farther from wrist than its own pip
+_CURLED_RATIO = 1.1     # tip about at (or closer than) its own pip
+
+# app.py deliberately requests capture at the *display's* resolution for a
+# sharp picture (see its "Request capture at the real display's resolution"
+# comment) - great for what's drawn on screen, but landmark coordinates
+# below are normalized [0,1] regardless of input size, and cvtColor +
+# inference cost scales with pixel count. So the detector gets its own
+# downscaled copy, capped at this width, while drawing/display still use
+# the untouched full-res frame - free latency, since a 1920-wide frame buys
+# HandLandmarker's already-cropped-and-resized-internally pipeline nothing
+# a ~640-wide one doesn't, given a hand held at a normal teleop distance.
+_DETECT_MAX_WIDTH = 640
 
 
 @dataclass
@@ -40,6 +61,8 @@ class HandObservation:
     pinch_norm: float = 0.0                          # 0 = pinched shut, 1 = fully open
     rotation_rad: float = 0.0                        # in-plane wrist twist; 0 = fingers pointing straight up
     hand_scale: float = 0.0                          # wrist-to-middle-knuckle norm. dist; depth proxy (bigger = closer)
+    rude_gesture: bool = False                        # middle finger extended, index/ring/pinky curled - see app.py's easter egg
+    rock_gesture: bool = False                        # thumb+pinky extended, index/middle/ring curled ("rock on") - see app.py's easter egg
     landmarks_px: list[tuple[int, int]] | None = None
     handedness: str = ""
     handedness_score: float = 0.0
@@ -64,8 +87,12 @@ class HandTracker:
         asked for. This deliberately does NOT hide non-matching hands, so a
         "wrong handedness label" failure looks different on screen than a
         "no hand detected at all" failure."""
-        h, w = frame_bgr.shape[:2]
-        rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+        h, w = frame_bgr.shape[:2]  # original size - px below always scales to this, not the detector's input size
+        detect_frame = frame_bgr
+        if w > _DETECT_MAX_WIDTH:
+            detect_h = round(h * _DETECT_MAX_WIDTH / w)
+            detect_frame = cv2.resize(frame_bgr, (_DETECT_MAX_WIDTH, detect_h), interpolation=cv2.INTER_AREA)
+        rgb = cv2.cvtColor(detect_frame, cv2.COLOR_BGR2RGB)
         mp_image = Image(image_format=ImageFormat.SRGB, data=rgb)
         timestamp_ms = int((time.monotonic() - self._t0) * 1000)
         result = self._detector.detect_for_video(mp_image, timestamp_ms)
@@ -102,6 +129,28 @@ class HandTracker:
         wrist, mid = lm[WRIST], lm[MIDDLE_MCP]
         rotation_rad = float(np.arctan2(mid.x - wrist.x, -(mid.y - wrist.y)))
 
+        # Each finger's ratio computed once and compared against both
+        # thresholds, rather than recomputing it per threshold.
+        index_ratio = _finger_extension(lm, WRIST, INDEX_TIP, INDEX_PIP)
+        middle_ratio = _finger_extension(lm, WRIST, MIDDLE_TIP, MIDDLE_PIP)
+        ring_ratio = _finger_extension(lm, WRIST, RING_TIP, RING_PIP)
+        pinky_ratio = _finger_extension(lm, WRIST, PINKY_TIP, PINKY_PIP)
+        thumb_ratio = _finger_extension(lm, WRIST, THUMB_TIP, THUMB_IP)
+
+        rude_gesture = (
+            middle_ratio > _EXTENDED_RATIO
+            and index_ratio < _CURLED_RATIO
+            and ring_ratio < _CURLED_RATIO
+            and pinky_ratio < _CURLED_RATIO
+        )
+        rock_gesture = (
+            thumb_ratio > _EXTENDED_RATIO
+            and pinky_ratio > _EXTENDED_RATIO
+            and index_ratio < _CURLED_RATIO
+            and middle_ratio < _CURLED_RATIO
+            and ring_ratio < _CURLED_RATIO
+        )
+
         return HandObservation(
             present=True,
             matches_target=matches_target,
@@ -109,6 +158,8 @@ class HandTracker:
             pinch_norm=pinch_norm,
             rotation_rad=rotation_rad,
             hand_scale=hand_scale,
+            rude_gesture=rude_gesture,
+            rock_gesture=rock_gesture,
             landmarks_px=px,
             handedness=handedness,
             handedness_score=handedness_score,
@@ -120,6 +171,17 @@ class HandTracker:
 
 def _dist(a, b) -> float:
     return float(np.hypot(a.x - b.x, a.y - b.y))
+
+
+def _finger_extension(lm, wrist_idx: int, tip_idx: int, pip_idx: int) -> float:
+    """Ratio of (tip's distance from wrist) to (pip's distance from
+    wrist). An extended finger's tip sits well beyond its own pip joint;
+    a curled finger folds its tip back toward the palm, so its tip ends
+    up about as close to (or closer to) the wrist as its own pip. Purely
+    distance-based, so - unlike comparing landmark y-coordinates - it
+    doesn't care how the hand is rotated in-plane."""
+    wrist = lm[wrist_idx]
+    return _dist(wrist, lm[tip_idx]) / (_dist(wrist, lm[pip_idx]) + 1e-6)
 
 
 def draw_engage_guide(
