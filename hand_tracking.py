@@ -69,14 +69,37 @@ class HandObservation:
 
 
 class HandTracker:
-    def __init__(self, num_hands: int = 1, min_detection_confidence: float = 0.5):
+    def __init__(
+        self,
+        num_hands: int = 1,
+        min_detection_confidence: float = 0.5,
+        min_tracking_confidence: float = 0.35,
+    ):
+        """min_detection_confidence gates *acquiring* a hand - first
+        contact, or re-acquiring after tracking is fully lost - and stays
+        strict so noise doesn't get accepted as a hand. min_tracking_
+        confidence is deliberately looser: it covers both the hand-
+        presence score (is the already-tracked hand still there, frame to
+        frame) and the tracking IoU (is the previous frame's region still
+        a good match), which together decide whether MediaPipe keeps
+        riding the existing tracked region or throws it away and reruns
+        full palm detection. A too-strict threshold here means an
+        already-locked-on hand gets kicked back to fresh detection on
+        every minor pose change/motion blur - and a fresh detection's ROI
+        rarely lines up pixel-for-pixel with the one just discarded, so
+        that shows up as a small landmark jitter/jump even though the same
+        real hand never moved or left frame. Loosening it once already
+        tracking (this app's own grace-period tolerance in app.py's
+        _update_control handles genuine, longer drops) trades a little
+        acquisition strictness for a visibly steadier stream while
+        engaged."""
         options = vision.HandLandmarkerOptions(
             base_options=BaseOptions(model_asset_path=str(MODEL_PATH)),
             running_mode=vision.RunningMode.VIDEO,
             num_hands=num_hands,
             min_hand_detection_confidence=min_detection_confidence,
-            min_hand_presence_confidence=min_detection_confidence,
-            min_tracking_confidence=min_detection_confidence,
+            min_hand_presence_confidence=min_tracking_confidence,
+            min_tracking_confidence=min_tracking_confidence,
         )
         self._detector = vision.HandLandmarker.create_from_options(options)
         self._t0 = time.monotonic()
@@ -184,6 +207,9 @@ def _finger_extension(lm, wrist_idx: int, tip_idx: int, pip_idx: int) -> float:
     return _dist(wrist, lm[tip_idx]) / (_dist(wrist, lm[pip_idx]) + 1e-6)
 
 
+_ENGAGE_GUIDE_TEXT = "hold hand here to start"
+
+
 def draw_engage_guide(
     frame_bgr: np.ndarray,
     center_px: tuple[int, int],
@@ -191,9 +217,14 @@ def draw_engage_guide(
     color: tuple[int, int, int],
     progress: float | None = None,
 ) -> None:
-    """Draws the 'put your right hand here, like this' guide: a zone circle
-    (optionally with a progress ring while the 3s hold is counting) plus a
-    simple index+middle-extended hand icon, all in the given color."""
+    """Draws the engage-zone guide: a target circle (optionally with a
+    progress ring while the 3s hold is counting) plus "hold hand here to
+    start" centered on it, in the given color. Plain instruction text
+    rather than a hand-shaped icon: a specific finger pose there read as
+    "match this exact gesture" to people trying it, when all the zone
+    actually asks for is any part of the configured hand held still inside
+    the circle - and text sidesteps having to mirror/redraw the icon for
+    the left-hand vs. right-hand setting."""
     cx, cy = center_px
     cv2.circle(frame_bgr, (cx, cy), radius_px, color, 2, cv2.LINE_AA)
     if progress is not None:
@@ -203,22 +234,19 @@ def draw_engage_guide(
             (0, 255, 255), 5, cv2.LINE_AA,
         )
 
-    s = radius_px
-    palm = (cx, cy + int(0.35 * s))
-    cv2.ellipse(frame_bgr, palm, (int(0.32 * s), int(0.24 * s)), 0, 0, 360, color, 2, cv2.LINE_AA)
-    # index + middle, extended straight up with a slight splay
-    cv2.line(frame_bgr, (palm[0] - int(0.10 * s), palm[1] - int(0.15 * s)),
-              (palm[0] - int(0.16 * s), palm[1] - int(0.85 * s)), color, 3, cv2.LINE_AA)
-    cv2.line(frame_bgr, (palm[0] + int(0.06 * s), palm[1] - int(0.15 * s)),
-              (palm[0] + int(0.10 * s), palm[1] - int(0.90 * s)), color, 3, cv2.LINE_AA)
-    # ring + pinky, curled into the palm
-    cv2.line(frame_bgr, (palm[0] + int(0.22 * s), palm[1] - int(0.05 * s)),
-              (palm[0] + int(0.30 * s), palm[1] - int(0.20 * s)), color, 3, cv2.LINE_AA)
-    cv2.line(frame_bgr, (palm[0] + int(0.32 * s), palm[1] + int(0.02 * s)),
-              (palm[0] + int(0.38 * s), palm[1] - int(0.08 * s)), color, 3, cv2.LINE_AA)
-    # thumb, out to the side
-    cv2.line(frame_bgr, (palm[0] - int(0.30 * s), palm[1] + int(0.05 * s)),
-              (palm[0] - int(0.45 * s), palm[1] - int(0.10 * s)), color, 3, cv2.LINE_AA)
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    # Sized off the circle's own radius (which already scales with
+    # ui_scale via LOCK_ZONE_RADIUS * video height - see app.py's
+    # _draw_gate_guide) rather than a fixed constant, so this stays
+    # proportional to the zone circle at any window size.
+    font_scale = max(0.35, min(0.75, radius_px / 190.0))
+    thickness = max(1, round(font_scale * 2.2))
+    (tw, th), _ = cv2.getTextSize(_ENGAGE_GUIDE_TEXT, font, font_scale, thickness)
+    cv2.putText(
+        frame_bgr, _ENGAGE_GUIDE_TEXT,
+        (cx - tw // 2, cy + th // 2),
+        font, font_scale, color, thickness, cv2.LINE_AA,
+    )
 
 
 def draw_landmarks(frame_bgr: np.ndarray, obs: HandObservation) -> None:

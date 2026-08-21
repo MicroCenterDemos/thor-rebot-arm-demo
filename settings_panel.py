@@ -53,12 +53,38 @@ def _point_in_box(px, py, box) -> bool:
     return x0 <= px <= x1 and y0 <= py <= y1
 
 
+def display_hand_label(internal: str) -> str:
+    """User-facing "Left"/"Right" for a raw internal handedness value
+    (either self.want_handedness, or a HandObservation.handedness label
+    from hand_tracking.py) - the swap of the raw value. Confirmed live:
+    on this setup, MediaPipe's raw Left/Right reads as the opposite of
+    the user's actual hand as seen in app.py's mirrored on-screen frame,
+    so every *display* of a hand name needs this swap - the toggle
+    buttons here, the bottom-left "put X hand in the circle" status line,
+    and the bottom-left "detected hand" readout in app.py alike. The raw
+    (unswapped) value is still what everything *compares against*
+    internally (want_handedness, HandObservation.matches_target) - only
+    on-screen text goes through this. Passes anything else (e.g. "" when
+    no hand's been seen yet) through unchanged rather than guessing."""
+    if internal == "Right":
+        return "Left"
+    if internal == "Left":
+        return "Right"
+    return internal
+
+
 class SettingsPanel:
     def __init__(self, frame_w: int, frame_h: int):
         self.open = False
         self.want_handedness = "Right"
         self._dragging_slider = False
         self.resize(frame_w, frame_h)
+
+    def display_hand_label(self) -> str:
+        """User-facing name for self.want_handedness - see the module-level
+        display_hand_label() docstring for why it's the swap of the raw
+        value."""
+        return display_hand_label(self.want_handedness)
 
     def resize(self, frame_w: int, frame_h: int) -> None:
         """Recompute layout for a new render size, e.g. the window being
@@ -194,13 +220,14 @@ class SettingsPanel:
                     cv2.FONT_HERSHEY_SIMPLEX, 0.55 * self.scale, (255, 255, 255),
                     self._s(1), cv2.LINE_AA)
 
-        # Label text intentionally swapped vs. the box names/click-handling
-        # below: the *behavior* (which box sets which want_handedness value)
-        # is correct, but was displaying the wrong text for what actually
-        # ends up tracked. Don't "fix" this back without re-verifying live.
-        self._draw_toggle_button(frame, self.hand_right_box, "Left",
+        # Label text routed through display_hand_label() rather than
+        # hardcoded here, so the box names/click-handling below (which
+        # want_handedness value each box sets) and what's actually shown
+        # to the user can't drift apart again - see that function's
+        # docstring for the identity-vs-swap history/reasoning.
+        self._draw_toggle_button(frame, self.hand_right_box, display_hand_label("Right"),
                                   self.want_handedness == "Right")
-        self._draw_toggle_button(frame, self.hand_left_box, "Right",
+        self._draw_toggle_button(frame, self.hand_left_box, display_hand_label("Left"),
                                   self.want_handedness == "Left")
 
         for label, attr in TOGGLE_ROWS:

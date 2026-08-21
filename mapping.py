@@ -65,11 +65,38 @@ INVERT_DEPTH = False
 
 MAX_TILT_PITCH = 0.9  # radians (~52deg), max forward tilt at the bottom of BOX_Y
 
-# hand_scale (wrist-to-middle-knuckle normalized image distance) calibration
-# for the depth/forward-reach proxy - very much a "test and adjust" pair,
-# depends on your camera and how close you naturally hold your hand.
-HAND_SCALE_NEAR = 0.22  # hand_scale value that maps to BOX_X's far end (max reach)
-HAND_SCALE_FAR = 0.09   # hand_scale value that maps to BOX_X's near end (min reach)
+# hand_scale (wrist-to-middle-knuckle normalized image distance) is a depth
+# proxy whose *absolute* value depends heavily on the individual's hand
+# size and how far they naturally stand from the camera - and it isn't
+# linear in real-world distance: it's approximately hand_scale ~= k /
+# distance for some hand-size/camera-FOV constant k (basic pinhole-camera
+# perspective - apparent size falls off with distance, not proportionally
+# to it). Two earlier versions of this got tripped up by that:
+#   1. a fixed absolute calibration pair (HAND_SCALE_NEAR/FAR), manually
+#      live-recalibrated by standing at two very different distances from
+#      the camera - captured a whole-body-position span, not the small
+#      in-place hand motion BOX_X's range is meant to track (reverted).
+#   2. a fixed *additive* delta either side of an auto-captured origin -
+#      better (self-adjusted per user), but because hand_scale is
+#      nonlinear in distance, a fixed raw-hand_scale delta corresponds to
+#      a *different* real-world distance depending on how far the user
+#      happened to be standing: the same delta is a couple inches up
+#      close and multiple feet farther back, which read as inconsistent/
+#      twitchy depending on distance (reverted).
+#
+# This version works in real distance throughout: DEPTH_RANGE_M meters of
+# forward/back hand motion spans the whole of BOX_X, centered on wherever
+# the user happened to be standing at engage time. That center point does
+# need an assumed absolute reference distance to convert into hand_scale
+# units (hand_scale has no inherent units of its own) - but it turns out
+# not to need its own constant: converting DEPTH_RANGE_M into a real
+# distance and then back down into hand_scale units algebraically cancels
+# the assumed distance out entirely (it only ever appears as the ratio
+# DEPTH_RANGE_M / assumed_distance - see hand_scale_to_forward()), so
+# fixing that assumed distance at a nominal 1m and folding it directly
+# into the formula is exactly equivalent to carrying it as a separate
+# tunable, just without the redundant constant.
+DEPTH_RANGE_M = 0.5  # real-world hand excursion, in meters, that spans BOX_X's full range
 
 # joint6's real URDF limit is ±pi (full wrist-roll range); this is a
 # tighter, comfortable-wrist-twist range mapped onto it.
@@ -100,6 +127,21 @@ LOCK_IN_SECONDS = 3.0
 # -- safety: hand moving faster than this (normalized units/sec) while
 # tracking drops the arm back to the ready pose and re-arms the lock gate --
 RAPID_MOVE_THRESHOLD = 1.4
+
+# -- robustness: MediaPipe drops a frame here and there (motion blur, a
+# finger briefly occluding the palm, a flicker to "wrong hand" on a
+# borderline handedness score) even while the user's hand never actually
+# left the frame. Without tolerance for that, every such blip used to be
+# indistinguishable from "the user pulled their hand away", instantly
+# punting back to READY and forcing the full LOCK_IN_SECONDS re-lock. These
+# two grace windows let App hold the arm in place through a *brief* gap
+# before treating it as a real loss/rapid-move event - see
+# App._update_control. Both are well under a human reaction time, so a
+# genuine "hand pulled away" or "hand actually flung fast" still reads as
+# such almost immediately; they only swallow the single-frame kind of
+# blip.
+TRACKING_LOSS_GRACE_SECONDS = 0.35   # hand missing/wrong-handed this long, straight through, before dropping to ready
+RAPID_MOVE_CONFIRM_SECONDS = 0.15    # speed must stay over RAPID_MOVE_THRESHOLD this long, straight through, before it's treated as real
 
 # -- ready pose: offset from the arm's q=0 end-effector position ------------
 READY_FORWARD_OFFSET = 0.0508  # ~2 inches, meters
@@ -214,12 +256,26 @@ def hand_to_height_and_tilt(y_norm: float) -> tuple[float, float]:
     return height, pitch
 
 
-def hand_scale_to_forward(hand_scale: float) -> float:
-    """hand_scale is already-smoothed. Maps 1:1 across BOX_X between the
-    HAND_SCALE_NEAR/FAR calibration points (bigger/closer hand -> more
-    forward reach, unless INVERT_DEPTH)."""
-    span = HAND_SCALE_NEAR - HAND_SCALE_FAR
-    t = (hand_scale - HAND_SCALE_FAR) / span if span else 0.0
+def hand_scale_to_forward(hand_scale: float, origin: float) -> float:
+    """hand_scale is already-smoothed; origin is the hand_scale value
+    auto-captured while the user held still in the lock zone to engage
+    (see App._update_control) - their own natural "neutral" hand
+    distance/size, which also implicitly encodes their real hand size and
+    this camera's FOV (see the DEPTH_RANGE_M comment above for why that
+    matters here: hand_scale ~= k / distance, not linear in distance).
+
+    Solves that relationship for the hand_scale values that correspond to
+    being DEPTH_RANGE_M/2 physically closer/farther than the (assumed ~1m,
+    folded directly into the ratio below rather than carried as its own
+    constant - see DEPTH_RANGE_M's comment) engage distance, then maps 1:1
+    between those two hand_scale values onto BOX_X, same shape as the
+    original fixed-endpoint version. Bigger/closer hand than at engage
+    time -> more forward reach, unless INVERT_DEPTH."""
+    half_ratio = min(DEPTH_RANGE_M / 2.0, 0.95)  # clamp: keeps the "closer" denominator well above zero even for a very large DEPTH_RANGE_M
+    scale_near = origin / (1.0 - half_ratio)  # closer than engage distance -> bigger hand_scale -> BOX_X's far/max-reach end
+    scale_far = origin / (1.0 + half_ratio)   # farther than engage distance -> smaller hand_scale -> BOX_X's near/min-reach end
+    span = scale_near - scale_far
+    t = (hand_scale - scale_far) / span if span else 0.0
     t = max(0.0, min(1.0, t))
     if INVERT_DEPTH:
         t = 1.0 - t

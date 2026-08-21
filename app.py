@@ -46,7 +46,8 @@ Safety notes (read before pressing ENABLE on real hardware):
     homing motion. DISABLE is the polite version: it ramps home first.
 
 Keys: 'f' toggles fullscreen, 'q' quits (disables the arm first), space bar
-is E-STOP.
+is E-STOP. The hand-scale -> forward-reach depth mapping self-calibrates
+on every engage (see mapping.hand_scale_to_forward) - no key for this.
 """
 from __future__ import annotations
 
@@ -67,7 +68,7 @@ from mapping import (
     hand_to_height_and_tilt, hand_to_joint6, hand_to_lateral,
 )
 from robot_control import RobotHandle, JOINT1_IDX, JOINT6_IDX
-from settings_panel import SettingsPanel
+from settings_panel import SettingsPanel, display_hand_label
 from ui_layout import BASE_BORDER_THICKNESS, BASE_STRIPE_WIDTH, SAFE_MARGIN
 
 WINDOW = "reBot Arm - Hand Teleop"
@@ -228,6 +229,18 @@ class App:
         self.lock_started: float | None = None
         self.prev_xy: tuple[float, float] | None = None
         self.prev_t: float | None = None
+        # brief-dropout tolerance while engaged - see mapping.
+        # TRACKING_LOSS_GRACE_SECONDS/RAPID_MOVE_CONFIRM_SECONDS and
+        # _update_control for how these two are used.
+        self.hand_lost_since: float | None = None
+        self.rapid_move_since: float | None = None
+        # depth (hand-scale -> forward reach) auto-origin: accumulated
+        # while the hand holds in the lock zone, resolved into
+        # self._scale_origin the moment the lock-in completes - see
+        # _update_control and mapping.hand_scale_to_forward.
+        self._lock_scale_sum: float = 0.0
+        self._lock_scale_n: int = 0
+        self._scale_origin: float | None = None
         self._fwd = 0.0
         self._lat = 0.0
         self._hgt = 0.0
@@ -342,6 +355,10 @@ class App:
         self.lock_started = None
         self.prev_xy = None
         self.prev_t = None
+        self.hand_lost_since = None
+        self.rapid_move_since = None
+        self._lock_scale_sum = 0.0
+        self._lock_scale_n = 0
         self._fwd = 0.0
         self._lat = 0.0
         self._hgt = 0.0
@@ -370,20 +387,54 @@ class App:
             if in_zone:
                 if self.lock_started is None:
                     self.lock_started = now
+                    self._lock_scale_sum = 0.0
+                    self._lock_scale_n = 0
+                # Accumulate hand_scale for the whole hold, not just its
+                # last frame, so a single noisy landmark reading right at
+                # the 3s mark can't skew the auto-calibrated origin below.
+                self._lock_scale_sum += obs.hand_scale
+                self._lock_scale_n += 1
                 elapsed = now - self.lock_started
                 if elapsed >= mapping.LOCK_IN_SECONDS:
                     self.engaged = True
                     self.lock_started = None
                     self.smoother.reset()
                     self.prev_xy = None
+                    # Auto-calibrated depth origin (see mapping.
+                    # hand_scale_to_forward): whatever hand_scale averaged
+                    # while this user held their hand still to engage
+                    # becomes their own personal "neutral reach" point -
+                    # self-adjusts for hand size/camera distance with no
+                    # manual calibration step.
+                    self._scale_origin = self._lock_scale_sum / self._lock_scale_n
             else:
                 self.lock_started = None
             return False
 
         # -- engaged: following the hand --
         if not (obs.present and obs.matches_target):
-            self._return_to_ready()
+            # Don't instantly bail to READY on a single dropped/mislabeled
+            # frame - MediaPipe misses a frame here and there (motion blur,
+            # a finger occluding the palm, a borderline handedness flicker)
+            # even when the user's hand never left the frame. Hold the arm
+            # at its last commanded target through a short grace window;
+            # only treat it as a real loss - and pay the full re-lock -
+            # once the gap outlasts TRACKING_LOSS_GRACE_SECONDS.
+            if self.hand_lost_since is None:
+                self.hand_lost_since = now
+            elif now - self.hand_lost_since >= mapping.TRACKING_LOSS_GRACE_SECONDS:
+                self._return_to_ready()
             return False
+        if self.hand_lost_since is not None:
+            # Hand's back within the grace window. prev_xy/prev_t are stale
+            # from before the gap - comparing against them would measure
+            # "speed" across however long the hand was gone (including
+            # legitimate motion while briefly occluded) and could trip the
+            # rapid-move safety check below on nothing but the dropout
+            # itself. Just re-anchor and resume, rather than treating the
+            # gap as a move.
+            self.hand_lost_since = None
+            self.prev_xy, self.prev_t = None, None
 
         x, y, p, rot, scale = self.smoother.update(
             *obs.palm_xy_norm, obs.pinch_norm, obs.rotation_rad, obs.hand_scale
@@ -391,11 +442,23 @@ class App:
         if self.prev_xy is not None and self.prev_t is not None:
             speed = mapping.hand_speed(self.prev_xy, (x, y), now - self.prev_t)
             if speed > mapping.RAPID_MOVE_THRESHOLD:
-                self._return_to_ready()
+                # Same reasoning as the loss grace period above: a single
+                # noisy landmark frame can spike the smoothed position
+                # enough to look like a fast move for one tick. Require the
+                # overspeed to persist before treating it as a real rapid
+                # motion worth an e-stop-adjacent reset - meanwhile hold
+                # position (prev_xy/prev_t stay anchored to the last good
+                # sample, so a sustained fast move still confirms quickly
+                # rather than resetting the clock every frame).
+                if self.rapid_move_since is None:
+                    self.rapid_move_since = now
+                elif now - self.rapid_move_since >= mapping.RAPID_MOVE_CONFIRM_SECONDS:
+                    self._return_to_ready()
                 return False
+            self.rapid_move_since = None
         self.prev_xy, self.prev_t = (x, y), now
 
-        fwd = hand_scale_to_forward(scale)
+        fwd = hand_scale_to_forward(scale, self._scale_origin)
         lat = hand_to_lateral(x)
         hgt, pitch = hand_to_height_and_tilt(y)
         j6 = hand_to_joint6(rot)
@@ -614,19 +677,35 @@ class App:
             held = now - self.rock_hold_start
             return f"...rock on? hold still... {held:.1f}/{mapping.ROCK_HOLD_SECONDS:.1f}s"
         if self.engaged:
+            if self.hand_lost_since is not None:
+                return "TRACKING (hand lost, holding...)"
+            if self.rapid_move_since is not None:
+                return "TRACKING (fast move, holding...)"
             return "TRACKING"
         if self.lock_started is not None:
             return "READY (hold still to unlock...)"
-        return f"READY (put {self.settings.want_handedness.lower()} hand in the circle)"
+        return f"READY (put {self.settings.display_hand_label().lower()} hand in the circle)"
 
     def _draw_hud(self, frame, obs, has_target: bool, fps: float, now: float) -> None:
         if obs.present:
             tag = "OK" if obs.matches_target else "WRONG HAND"
-            hand_str = f"YES ({obs.handedness} {obs.handedness_score:.2f}) [{tag}]"
+            # obs.handedness is MediaPipe's raw label - matches_target
+            # above already compared it against want_handedness in that
+            # same raw domain, but the *displayed* name needs
+            # display_hand_label()'s swap, same as every other on-screen
+            # hand name (see its docstring) - this was the one spot still
+            # showing the raw value.
+            hand_str = f"YES ({display_hand_label(obs.handedness)} {obs.handedness_score:.2f}) [{tag}]"
+            # origin: the auto-calibrated depth "neutral point" from the
+            # last engage - see mapping.hand_scale_to_forward - shown for
+            # visibility, not something the user sets.
+            origin_str = f" origin={self._scale_origin:.3f}" if self._scale_origin is not None else ""
+            scale_str = f"   scale: {obs.hand_scale:.3f}{origin_str}"
         else:
             hand_str = "no"
+            scale_str = ""
         lines = [
-            f"FPS: {fps:4.1f}   hand: {hand_str}",
+            f"FPS: {fps:4.1f}   hand: {hand_str}{scale_str}",
             f"state: {self._state_str(now)}"
             + (f"   ERROR: {self.robot.last_error}" if self.robot.last_error else ""),
         ]
