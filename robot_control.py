@@ -13,6 +13,7 @@ neither path blocks on CAN I/O, they just write the next setpoint(s).
 """
 from __future__ import annotations
 
+import os
 import sys
 import threading
 import time
@@ -23,7 +24,16 @@ from pathlib import Path
 # its own pyproject.toml caps python to <3.12 which doesn't match our env, so
 # we import it by path (same trick their own example scripts use) instead of
 # `pip install`-ing it and tripping that version gate.
-_LIB_ROOT = Path("/home/andy/rebotarm_ros2/third_party/reBotArm_control_py")
+#
+# Defaults to ~/rebotarm_ros2/third_party/reBotArm_control_py (this used to
+# be hardcoded to one specific machine's /home/andy - broke on every other
+# machine/username, e.g. a fresh install.sh run on a different store's
+# machine). REBOTARM_CONTROL_PY_PATH overrides this for a setup that keeps
+# the checkout somewhere else (e.g. a shared, non-per-user install location).
+_LIB_ROOT = Path(os.environ.get(
+    "REBOTARM_CONTROL_PY_PATH",
+    Path.home() / "rebotarm_ros2" / "third_party" / "reBotArm_control_py",
+))
 if str(_LIB_ROOT) not in sys.path:
     sys.path.insert(0, str(_LIB_ROOT))
 
