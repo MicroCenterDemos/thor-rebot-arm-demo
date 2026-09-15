@@ -1,0 +1,901 @@
+<title>reBot Arm Floor Guide</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Sans+Condensed:wght@600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+<style>
+  :root {
+    --paper: #f6f3ec;
+    --paper-raised: #efe9db;
+    --paper-sunken: #e6ded0;
+    --ink: #1f2420;
+    --ink-soft: #55594e;
+    --ink-faint: #8a8c7c;
+    --rule: #d9d2c0;
+
+    --amber: #a8660a;
+    --amber-fill: #f2a900;
+    --amber-wash: #f2e2bd;
+
+    --steel: #2b6079;
+    --steel-fill: #4c93b3;
+    --steel-wash: #d9e8ee;
+
+    --danger: #a3311d;
+    --danger-fill: #c1432a;
+    --danger-wash: #f3ded7;
+
+    --good: #3f6b34;
+    --good-fill: #5c9a4a;
+    --good-wash: #dde8d5;
+
+    --code-bg: #1b1e1b;
+    --code-ink: #e8e4d8;
+
+    --font-display: "IBM Plex Sans", "Segoe UI", Helvetica, Arial, sans-serif;
+    --font-cond: "IBM Plex Sans Condensed", "IBM Plex Sans", Arial, sans-serif;
+    --font-mono: "IBM Plex Mono", "SF Mono", Consolas, monospace;
+
+    color-scheme: light;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --paper: #16191a;
+      --paper-raised: #1f2323;
+      --paper-sunken: #121414;
+      --ink: #ece8dd;
+      --ink-soft: #b3b3a4;
+      --ink-faint: #74766a;
+      --rule: #33362f;
+
+      --amber: #f2b33d;
+      --amber-fill: #f2a900;
+      --amber-wash: #35301c;
+
+      --steel: #7fc1de;
+      --steel-fill: #4c93b3;
+      --steel-wash: #1c2c30;
+
+      --danger: #e2694f;
+      --danger-fill: #c1432a;
+      --danger-wash: #33201b;
+
+      --good: #90c47e;
+      --good-fill: #5c9a4a;
+      --good-wash: #1f2a1b;
+
+      --code-bg: #101212;
+      --code-ink: #e8e4d8;
+
+      color-scheme: dark;
+    }
+  }
+
+  :root[data-theme="dark"] {
+    --paper: #16191a;
+    --paper-raised: #1f2323;
+    --paper-sunken: #121414;
+    --ink: #ece8dd;
+    --ink-soft: #b3b3a4;
+    --ink-faint: #74766a;
+    --rule: #33362f;
+
+    --amber: #f2b33d;
+    --amber-fill: #f2a900;
+    --amber-wash: #35301c;
+
+    --steel: #7fc1de;
+    --steel-fill: #4c93b3;
+    --steel-wash: #1c2c30;
+
+    --danger: #e2694f;
+    --danger-fill: #c1432a;
+    --danger-wash: #33201b;
+
+    --good: #90c47e;
+    --good-fill: #5c9a4a;
+    --good-wash: #1f2a1b;
+
+    --code-bg: #101212;
+    --code-ink: #e8e4d8;
+
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--font-display);
+    font-size: 17px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+  h1, h2, h3 { font-family: var(--font-display); font-weight: 700; text-wrap: balance; margin: 0; }
+  p { margin: 0; }
+  a { color: var(--steel); }
+  a:focus-visible { outline: 2px solid var(--amber-fill); outline-offset: 2px; }
+
+  .wrap { max-width: 980px; margin: 0 auto; padding: 0 20px 100px; }
+
+  .kicker {
+    font-family: var(--font-cond); font-weight: 600; text-transform: uppercase;
+    letter-spacing: 0.09em; font-size: 0.78rem; color: var(--ink-faint);
+  }
+
+  /* ---------- icon system ---------- */
+  .icon { color: var(--ink-soft); flex-shrink: 0; }
+  .icon.lg { width: 56px; height: 56px; }
+  .icon.md { width: 38px; height: 38px; }
+  .icon.sm { width: 26px; height: 26px; }
+  .icon.accent { color: var(--amber); }
+  .icon.accent-steel { color: var(--steel); }
+  .icon.accent-danger { color: var(--danger); }
+  .icon.accent-good { color: var(--good); }
+
+  /* ---------- hero ---------- */
+  .hero { padding: 56px 0 30px; text-align: center; }
+  .hero .kicker { margin-bottom: 10px; }
+  .hero h1 { font-size: clamp(2rem, 6vw, 2.9rem); }
+  .hero .dek { max-width: 52ch; margin: 14px auto 0; color: var(--ink-soft); font-size: 1.08rem; }
+
+  .safety-strip {
+    display: flex; justify-content: center; gap: 28px; flex-wrap: wrap;
+    margin-top: 34px; padding-top: 30px; border-top: 1px solid var(--rule);
+  }
+  .safety-strip .item { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 130px; }
+  .safety-strip .item span.t { font-family: var(--font-cond); font-weight: 600; font-size: 0.82rem; text-align: center; }
+
+  /* ---------- panels ---------- */
+  .panel { margin-top: 64px; }
+  .panel-head { display: flex; align-items: baseline; gap: 14px; margin-bottom: 22px; }
+  .panel-num {
+    font-family: var(--font-mono); font-weight: 600; font-size: 1.4rem;
+    color: var(--paper); background: var(--panel-color, var(--ink-faint));
+    width: 42px; height: 42px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+  }
+  .panel h2 { font-size: 1.55rem; }
+  .panel.amber { --panel-color: var(--amber-fill); }
+  .panel.steel { --panel-color: var(--steel-fill); }
+  .panel.danger { --panel-color: var(--danger-fill); }
+  .panel.good { --panel-color: var(--good-fill); }
+
+  .panel-body { padding-left: 56px; }
+  .panel-body p.lede { font-size: 1.02rem; color: var(--ink-soft); max-width: 62ch; margin-bottom: 20px; }
+
+  figure { margin: 0 0 20px; }
+  figure svg { display: block; max-width: 100%; height: auto; }
+  figcaption { margin-top: 10px; font-size: 0.86rem; color: var(--ink-faint); max-width: 60ch; }
+
+  .diagram-card {
+    border: 1px solid var(--rule); background: var(--paper-raised);
+    border-radius: 8px; padding: 22px; overflow-x: auto;
+  }
+
+  /* ---------- ordered steps with icon ---------- */
+  .step-row { display: flex; gap: 16px; align-items: flex-start; margin-bottom: 18px; max-width: 62ch; }
+  .step-row .bullet {
+    font-family: var(--font-mono); font-weight: 600; font-size: 0.8rem;
+    color: var(--paper); background: var(--ink-soft);
+    width: 24px; height: 24px; border-radius: 50%; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center; margin-top: 2px;
+  }
+  .step-row strong { display: block; }
+  .step-row .sub { color: var(--ink-soft); font-size: 0.95rem; }
+
+  /* ---------- callouts ---------- */
+  .callout {
+    display: flex; gap: 14px; align-items: flex-start;
+    max-width: 62ch; margin: 18px 0; padding: 14px 16px;
+    border-radius: 6px; border: 1px solid var(--rule); background: var(--paper-raised);
+  }
+  .callout .kicker { display: block; margin-bottom: 4px; }
+  .callout p { margin: 0; }
+  .callout.danger { border-color: color-mix(in srgb, var(--danger-fill) 45%, var(--rule)); background: var(--danger-wash); }
+  .callout.danger .kicker { color: var(--danger); }
+  .callout.warning { border-color: color-mix(in srgb, var(--amber-fill) 45%, var(--rule)); background: var(--amber-wash); }
+  .callout.warning .kicker { color: var(--amber); }
+  .callout.good { border-color: color-mix(in srgb, var(--good) 45%, var(--rule)); background: var(--good-wash); }
+  .callout.good .kicker { color: var(--good); }
+
+  /* ---------- app-window mockup ---------- */
+  .app-mock {
+    max-width: 640px;
+    border-radius: 6px;
+    overflow: hidden;
+    background: #10231b;
+    position: relative;
+    aspect-ratio: 16 / 9.4;
+    --stripe: 14px;
+    box-shadow: 0 6px 22px rgba(0,0,0,0.18);
+  }
+  .app-mock .border-top, .app-mock .border-bottom {
+    position: absolute; left: 0; right: 0; height: 16px;
+    background: repeating-linear-gradient(45deg, #f2a900 0 var(--stripe), #17181a 0 calc(var(--stripe) * 2));
+  }
+  .app-mock .border-top { top: 0; } .app-mock .border-bottom { bottom: 0; }
+  .app-mock .border-left, .app-mock .border-right {
+    position: absolute; top: 0; bottom: 0; width: 16px;
+    background: repeating-linear-gradient(45deg, #f2a900 0 var(--stripe), #17181a 0 calc(var(--stripe) * 2));
+  }
+  .app-mock .border-left { left: 0; } .app-mock .border-right { right: 0; }
+  .app-mock .btn-row { position: absolute; top: 28px; left: 28px; display: flex; gap: 8px; }
+  .app-mock .btn {
+    font-family: var(--font-cond); font-weight: 600; font-size: 0.62rem; color: #fff;
+    padding: 7px 10px; border-radius: 2px; border: 1px solid rgba(255,255,255,0.4);
+    text-transform: uppercase; letter-spacing: 0.03em;
+  }
+  .app-mock .btn.enable { background: #3c8a3c; }
+  .app-mock .btn.disable { background: #4a4a4a; }
+  .app-mock .btn.estop { background: #c22222; }
+  .app-mock .btn.zero { background: #2f2f2f; color: #999; }
+  .app-mock .gear { position: absolute; top: 26px; right: 28px; width: 26px; height: 26px; color: #d8d8d8; }
+  .app-mock .circle-wrap {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    display: flex; flex-direction: column; align-items: center; gap: 6px;
+  }
+  .app-mock .ring {
+    width: 88px; height: 88px; border-radius: 50%;
+    border: 2.5px solid #3fd23f;
+  }
+  .app-mock .ring-text {
+    font-family: var(--font-cond); font-size: 0.62rem; color: #3fd23f; text-align: center;
+    width: 76px; line-height: 1.15; font-weight: 600;
+  }
+  .app-mock .hud {
+    position: absolute; bottom: 26px; left: 28px;
+    font-family: var(--font-mono); font-size: 0.6rem; color: #ffe45c; line-height: 1.6;
+  }
+  .callout-tag {
+    position: absolute; font-family: var(--font-cond); font-weight: 600; font-size: 0.68rem;
+    color: var(--amber); background: var(--paper); border: 1px solid var(--amber-fill);
+    padding: 3px 8px; border-radius: 3px; white-space: nowrap;
+  }
+  .mock-frame { position: relative; max-width: 640px; margin: 0 auto 10px; }
+
+  /* ---------- motion grid ---------- */
+  .motion-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 1px; background: var(--rule); border: 1px solid var(--rule); border-radius: 8px; overflow: hidden;
+  }
+  .motion-card { background: var(--paper); padding: 20px 18px; display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
+  .motion-card .icon-row { display: flex; align-items: center; gap: 10px; }
+  .motion-card strong { font-size: 0.98rem; }
+  .motion-card .result { font-size: 0.88rem; color: var(--ink-soft); }
+
+  /* ---------- trouble grid ---------- */
+  .trouble-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+  .trouble-card {
+    border: 1px solid var(--rule); border-radius: 8px; padding: 16px 18px;
+    background: var(--paper-raised); display: flex; gap: 12px; align-items: flex-start;
+  }
+  .trouble-card .txt strong { display: block; margin-bottom: 4px; font-size: 0.96rem; }
+  .trouble-card .txt span { font-size: 0.9rem; color: var(--ink-soft); }
+
+  /* ---------- quick ref card ---------- */
+  .ref-card {
+    margin-top: 24px; border: 2px dashed var(--ink-faint); border-radius: 10px;
+    padding: 26px; background: var(--paper-raised);
+  }
+  .ref-card .title { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; }
+  .ref-card .title h3 { font-size: 1.2rem; }
+  .ref-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 22px; }
+  .ref-grid h4 {
+    font-family: var(--font-cond); text-transform: uppercase; letter-spacing: 0.06em;
+    font-size: 0.76rem; color: var(--ink-faint); margin: 0 0 10px;
+  }
+  .ref-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 7px; }
+  .ref-list li { display: flex; justify-content: space-between; gap: 10px; font-size: 0.9rem; }
+  .ref-list li b { font-family: var(--font-cond); font-weight: 600; }
+  kbd {
+    font-family: var(--font-mono); font-size: 0.82em; background: var(--paper-sunken);
+    border: 1px solid var(--rule); padding: 0.05em 0.45em; border-radius: 3px;
+  }
+
+  /* ---------- footer ---------- */
+  .end-cap { margin-top: 70px; padding-top: 24px; border-top: 1px solid var(--rule); color: var(--ink-faint); font-size: 0.86rem; }
+  .end-cap a { color: var(--ink-soft); }
+
+  @media (max-width: 600px) {
+    .panel-body { padding-left: 0; }
+    .hero { padding: 40px 0 24px; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style>
+
+<!-- ============================================================ -->
+<!-- reusable icon symbols                                         -->
+<!-- ============================================================ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<defs>
+  <symbol id="i-hand" viewBox="0 0 60 84">
+    <rect x="14" y="34" width="34" height="40" rx="10" fill="none" stroke="currentColor" stroke-width="3.5"/>
+    <rect x="17" y="6" width="8" height="34" rx="4" fill="none" stroke="currentColor" stroke-width="3.5"/>
+    <rect x="27" y="2" width="8" height="38" rx="4" fill="none" stroke="currentColor" stroke-width="3.5"/>
+    <rect x="37" y="6" width="8" height="34" rx="4" fill="none" stroke="currentColor" stroke-width="3.5"/>
+    <rect x="0" y="30" width="8" height="24" rx="4" fill="none" stroke="currentColor" stroke-width="3.5" transform="rotate(-24 4 42)"/>
+  </symbol>
+  <symbol id="i-arrow-h" viewBox="0 0 64 20">
+    <line x1="6" y1="10" x2="58" y2="10" stroke="currentColor" stroke-width="3"/>
+    <polyline points="14,3 5,10 14,17" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <polyline points="50,3 59,10 50,17" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="i-arrow-v" viewBox="0 0 20 64">
+    <line x1="10" y1="6" x2="10" y2="58" stroke="currentColor" stroke-width="3"/>
+    <polyline points="3,14 10,5 17,14" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <polyline points="3,50 10,59 17,50" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="i-rotate" viewBox="0 0 60 60">
+    <path d="M48 30a18 18 0 1 1-6.2-13.6" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round"/>
+    <polyline points="41,6 42,17 31,15" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="i-pinch-open" viewBox="0 0 60 40">
+    <circle cx="12" cy="12" r="5.5" fill="none" stroke="currentColor" stroke-width="3.5"/>
+    <circle cx="48" cy="28" r="5.5" fill="none" stroke="currentColor" stroke-width="3.5"/>
+    <path d="M17 15 Q30 20 43 25" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="2 5" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="i-pinch-closed" viewBox="0 0 60 40">
+    <circle cx="28" cy="20" r="5.5" fill="none" stroke="currentColor" stroke-width="3.5"/>
+    <circle cx="32" cy="20" r="5.5" fill="none" stroke="currentColor" stroke-width="3.5"/>
+  </symbol>
+  <symbol id="i-person" viewBox="0 0 30 54">
+    <circle cx="15" cy="8" r="7" fill="none" stroke="currentColor" stroke-width="3"/>
+    <path d="M3 50 L8 22 Q15 17 22 22 L27 50" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="i-webcam" viewBox="0 0 44 34">
+    <rect x="2" y="6" width="40" height="24" rx="6" fill="none" stroke="currentColor" stroke-width="3"/>
+    <circle cx="22" cy="18" r="8" fill="none" stroke="currentColor" stroke-width="3"/>
+    <circle cx="22" cy="18" r="2.6" fill="currentColor"/>
+  </symbol>
+  <symbol id="i-monitor" viewBox="0 0 52 42">
+    <rect x="2" y="2" width="48" height="30" rx="3" fill="none" stroke="currentColor" stroke-width="3"/>
+    <line x1="26" y1="32" x2="26" y2="38" stroke="currentColor" stroke-width="3"/>
+    <line x1="14" y1="40" x2="38" y2="40" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="i-dongle" viewBox="0 0 56 32">
+    <rect x="2" y="6" width="38" height="20" rx="4" fill="none" stroke="currentColor" stroke-width="3"/>
+    <rect x="40" y="12" width="14" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="3"/>
+    <line x1="10" y1="12" x2="10" y2="20" stroke="currentColor" stroke-width="2"/>
+    <line x1="16" y1="12" x2="16" y2="20" stroke="currentColor" stroke-width="2"/>
+    <line x1="22" y1="12" x2="22" y2="20" stroke="currentColor" stroke-width="2"/>
+  </symbol>
+  <symbol id="i-plug" viewBox="0 0 50 34">
+    <rect x="2" y="2" width="46" height="30" rx="4" fill="none" stroke="currentColor" stroke-width="3"/>
+    <text x="25" y="22" font-family="IBM Plex Mono, monospace" font-size="11" text-anchor="middle" fill="currentColor">XT30</text>
+  </symbol>
+  <symbol id="i-switch" viewBox="0 0 30 44">
+    <rect x="2" y="2" width="26" height="40" rx="5" fill="none" stroke="currentColor" stroke-width="3"/>
+    <rect x="7" y="7" width="16" height="16" rx="2" fill="currentColor"/>
+    <text x="15" y="36" font-family="IBM Plex Sans Condensed, sans-serif" font-weight="600" font-size="9" text-anchor="middle" fill="currentColor">OFF</text>
+  </symbol>
+  <symbol id="i-check" viewBox="0 0 24 24">
+    <polyline points="4,13 10,19 20,6" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="i-cross" viewBox="0 0 24 24">
+    <line x1="5" y1="5" x2="19" y2="19" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+    <line x1="19" y1="5" x2="5" y2="19" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="i-arm" viewBox="0 0 90 90">
+    <rect x="30" y="72" width="30" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="3.5"/>
+    <line x1="45" y1="72" x2="45" y2="48" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
+    <circle cx="45" cy="48" r="4" fill="currentColor"/>
+    <line x1="45" y1="48" x2="66" y2="30" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
+    <circle cx="66" cy="30" r="4" fill="currentColor"/>
+    <line x1="66" y1="30" x2="62" y2="12" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
+    <polyline points="56,6 62,12 68,4" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="i-estop" viewBox="0 0 40 40">
+    <circle cx="20" cy="20" r="17" fill="none" stroke="currentColor" stroke-width="3.5"/>
+    <circle cx="20" cy="20" r="9" fill="currentColor"/>
+  </symbol>
+  <symbol id="i-clock" viewBox="0 0 36 36">
+    <circle cx="18" cy="18" r="15" fill="none" stroke="currentColor" stroke-width="3"/>
+    <polyline points="18,9 18,18 25,22" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="i-eye" viewBox="0 0 44 28">
+    <path d="M2 14 Q22 -2 42 14 Q22 30 2 14 Z" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/>
+    <circle cx="22" cy="14" r="6" fill="none" stroke="currentColor" stroke-width="3"/>
+  </symbol>
+</defs>
+</svg>
+
+<div class="wrap">
+
+  <!-- ============================================================ -->
+  <!-- HERO                                                          -->
+  <!-- ============================================================ -->
+  <header class="hero">
+    <div class="kicker">Illustrated Floor Guide · reBot Arm B601-RS</div>
+    <h1>Driving the reBot Arm</h1>
+    <p class="dek">
+      Everything a store associate needs to open, run, and close the
+      hand-tracking kiosk safely — in pictures. No typing, no terminal.
+    </p>
+    <div class="safety-strip">
+      <div class="item">
+        <svg class="icon lg accent"><use href="#i-person"/></svg>
+        <span class="t">Keep 1&nbsp;metre clear</span>
+      </div>
+      <div class="item">
+        <svg class="icon lg accent-danger"><use href="#i-estop"/></svg>
+        <span class="t">Know where E-STOP is</span>
+      </div>
+      <div class="item">
+        <svg class="icon lg accent-steel"><use href="#i-plug"/></svg>
+        <span class="t">Power off before unplugging</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- ============================================================ -->
+  <!-- 1. SAFETY & CLEARANCE                                         -->
+  <!-- ============================================================ -->
+  <section class="panel danger">
+    <div class="panel-head">
+      <span class="panel-num">1</span>
+      <h2>Keep the space clear</h2>
+    </div>
+    <div class="panel-body">
+      <p class="lede">This is a real motorized arm — not a display prop. Treat the area around it like the inside of a revolving door: keep it clear whenever it's powered on.</p>
+
+      <figure>
+        <div class="diagram-card">
+          <svg viewBox="0 0 400 260" role="img" aria-label="Overhead view: the arm sits at the center of a one metre clear circle. People and objects must stay outside the circle while the arm is powered on.">
+            <circle cx="200" cy="130" r="95" fill="none" stroke="var(--danger)" stroke-width="2.5" stroke-dasharray="7 6"/>
+            <use href="#i-arm" x="160" y="90" width="80" height="80" color="var(--ink)"/>
+            <text x="200" y="242" text-anchor="middle" font-family="IBM Plex Sans Condensed, sans-serif" font-weight="600" font-size="13" fill="var(--danger)">1 METRE — CLEAR AT ALL TIMES</text>
+            <g color="var(--ink-faint)">
+              <use href="#i-person" x="10" y="18" width="26" height="46"/>
+              <use href="#i-person" x="364" y="30" width="26" height="46"/>
+              <use href="#i-person" x="20" y="190" width="26" height="46"/>
+            </g>
+            <g color="var(--danger)">
+              <use href="#i-cross" x="60" y="118" width="20" height="20"/>
+              <use href="#i-cross" x="320" y="90" width="20" height="20"/>
+            </g>
+          </svg>
+        </div>
+        <figcaption>People, product, and loose cables stay outside the dashed circle — the base can swing the whole arm around, not just forward.</figcaption>
+      </figure>
+
+      <div class="callout danger">
+        <svg class="icon md accent-danger"><use href="#i-estop"/></svg>
+        <div>
+          <span class="kicker">If in doubt, stop</span>
+          <p>Hit <strong>E-STOP</strong> on screen, or the <kbd>Space</kbd> bar — cuts power instantly, no countdown. Nobody has ever been in trouble for pressing it too early.</p>
+        </div>
+      </div>
+
+      <div class="callout warning">
+        <svg class="icon md accent"><use href="#i-eye"/></svg>
+        <div>
+          <span class="kicker">Customers &amp; bystanders</span>
+          <p>On a busy sales floor, people <em>will</em> walk up and reach toward it. Keep the clear zone enforced even mid-demo — a friendly "careful, it moves!" beats letting someone get bumped.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <!-- 2. POWER                                                      -->
+  <!-- ============================================================ -->
+  <section class="panel amber">
+    <div class="panel-head">
+      <span class="panel-num">2</span>
+      <h2>Connecting power</h2>
+    </div>
+    <div class="panel-body">
+      <p class="lede">The arm has its own power brick, separate from the computer. The connector is a thick <strong>XT30</strong> plug that only goes in one way.</p>
+
+      <figure>
+        <div class="diagram-card">
+          <svg viewBox="0 0 380 110" role="img" aria-label="The power supply's off switch connects through an XT30 connector to the arm">
+            <g transform="translate(10,10)" color="var(--ink)">
+              <use href="#i-switch" width="30" height="44"/>
+              <text x="15" y="60" text-anchor="middle" font-family="IBM Plex Sans Condensed, sans-serif" font-size="10" fill="var(--ink-soft)">Power brick</text>
+            </g>
+            <line x1="70" y1="32" x2="150" y2="32" stroke="var(--ink-faint)" stroke-width="2.5" stroke-dasharray="5 4"/>
+            <g transform="translate(150,16)" color="var(--amber)">
+              <use href="#i-plug" width="50" height="34"/>
+            </g>
+            <line x1="210" y1="32" x2="290" y2="32" stroke="var(--ink-faint)" stroke-width="2.5" stroke-dasharray="5 4"/>
+            <g transform="translate(300,4)" color="var(--ink)">
+              <use href="#i-arm" width="64" height="64"/>
+              <text x="32" y="80" text-anchor="middle" font-family="IBM Plex Sans Condensed, sans-serif" font-size="10" fill="var(--ink-soft)">Arm base</text>
+            </g>
+          </svg>
+        </div>
+        <figcaption>Switch off → XT30 connector → arm. The voltage switch on the brick is already set for this store — you shouldn't need to touch it.</figcaption>
+      </figure>
+
+      <div class="step-row"><span class="bullet">1</span><div><strong>Switch the power brick OFF</strong><div class="sub">Check the rocker switch before touching the connector.</div></div></div>
+      <div class="step-row"><span class="bullet">2</span><div><strong>Connect the XT30 plug</strong><div class="sub">It slides in smoothly one way — if it resists, flip it over, don't force it.</div></div></div>
+      <div class="step-row"><span class="bullet">3</span><div><strong>Plug the brick into the wall</strong></div></div>
+      <div class="step-row"><span class="bullet">4</span><div><strong>Switch the power brick ON</strong><div class="sub">The arm stays still until the app enables it (Section 5) — that's normal.</div></div></div>
+
+      <div class="callout danger">
+        <svg class="icon md accent-danger"><use href="#i-cross"/></svg>
+        <div>
+          <span class="kicker">Never hot-plug</span>
+          <p>Always switch the power brick off before connecting or disconnecting the XT30 plug. Doing it live can damage a motor.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <!-- 3. CABLES                                                     -->
+  <!-- ============================================================ -->
+  <section class="panel steel">
+    <div class="panel-head">
+      <span class="panel-num">3</span>
+      <h2>Checking the cables</h2>
+    </div>
+    <div class="panel-body">
+      <p class="lede">These normally stay plugged in permanently. Check them only if the kiosk's been moved or serviced.</p>
+
+      <figure>
+        <div class="diagram-card">
+          <svg viewBox="0 0 460 170" role="img" aria-label="Three cables run into the small computer box: the webcam, the CAN adapter which connects onward to the arm, and the monitor">
+            <g color="var(--ink)">
+              <use href="#i-webcam" x="10" y="10" width="44" height="34"/>
+              <use href="#i-dongle" x="4" y="68" width="56" height="32"/>
+              <use href="#i-monitor" x="6" y="118" width="52" height="42"/>
+            </g>
+            <line x1="70" y1="27" x2="170" y2="70" stroke="var(--steel)" stroke-width="2.5"/>
+            <line x1="76" y1="84" x2="170" y2="80" stroke="var(--steel)" stroke-width="2.5"/>
+            <line x1="72" y1="139" x2="170" y2="92" stroke="var(--steel)" stroke-width="2.5"/>
+            <rect x="172" y="46" width="120" height="70" rx="6" fill="var(--steel-wash)" stroke="var(--steel)" stroke-width="2"/>
+            <text x="232" y="76" text-anchor="middle" font-family="IBM Plex Sans Condensed, sans-serif" font-weight="600" font-size="12" fill="var(--ink)">Computer</text>
+            <text x="232" y="94" text-anchor="middle" font-family="IBM Plex Sans Condensed, sans-serif" font-size="10" fill="var(--ink-soft)">(small box, hidden)</text>
+            <line x1="292" y1="81" x2="360" y2="81" stroke="var(--amber)" stroke-width="2.5"/>
+            <text x="326" y="72" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="9" fill="var(--amber)">CAN</text>
+            <g color="var(--ink)" transform="translate(362,50)">
+              <use href="#i-arm" width="60" height="60"/>
+            </g>
+            <text x="70" y="20" font-family="IBM Plex Sans Condensed, sans-serif" font-size="10" fill="var(--ink-faint)">webcam</text>
+            <text x="76" y="105" font-family="IBM Plex Sans Condensed, sans-serif" font-size="10" fill="var(--ink-faint)">CAN adapter</text>
+            <text x="72" y="163" font-family="IBM Plex Sans Condensed, sans-serif" font-size="10" fill="var(--ink-faint)">monitor</text>
+          </svg>
+        </div>
+        <figcaption>Webcam and monitor plug straight into the computer. The small black "CAN adapter" dongle is what lets the computer talk to the arm — it has its own cable running onward to the arm base.</figcaption>
+      </figure>
+
+      <div class="callout warning">
+        <svg class="icon md accent"><use href="#i-dongle"/></svg>
+        <div>
+          <span class="kicker">Leave the adapter's switch alone</span>
+          <p>The CAN adapter has a tiny 3-position switch on its side. It's already set correctly. If it's ever been bumped and the arm won't respond, that's a technician job — see the full setup guide's CAN section, don't flip it yourself.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <!-- 4. TURNING ON                                                 -->
+  <!-- ============================================================ -->
+  <section class="panel good">
+    <div class="panel-head">
+      <span class="panel-num">4</span>
+      <h2>Turning it on</h2>
+    </div>
+    <div class="panel-body">
+      <div class="step-row"><span class="bullet">1</span><div><strong>Power on the computer</strong> and let it finish starting up.</div></div>
+      <div class="step-row"><span class="bullet">2</span><div><strong>Double-click the "reBot Arm Teleop" icon</strong> on the desktop.</div></div>
+      <div class="step-row"><span class="bullet">3</span><div><strong>Press ENABLE</strong> in the app window. The arm raises itself to a ready position on its own — make sure the area's clear first (Section 1).</div></div>
+
+      <div class="callout good">
+        <svg class="icon md accent-good"><use href="#i-check"/></svg>
+        <div>
+          <span class="kicker">Already running?</span>
+          <p>If double-clicking seems to do nothing, check the taskbar first — the app may already be open. Two copies fighting over the same camera and arm connection will just error out.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <!-- 5. READING THE SCREEN                                         -->
+  <!-- ============================================================ -->
+  <section class="panel steel">
+    <div class="panel-head">
+      <span class="panel-num">5</span>
+      <h2>Reading the screen</h2>
+    </div>
+    <div class="panel-body">
+      <p class="lede">One window, always in the same layout. Here's what everything is:</p>
+
+      <div class="mock-frame">
+        <div class="app-mock" role="img" aria-label="The app window: a caution-tape border frames the camera view, ENABLE / DISABLE / E-STOP / ZERO buttons sit top-left, a gear icon sits top-right, a green circle reading hold hand here to start sits centered, and yellow status text sits bottom-left">
+          <div class="border-top"></div><div class="border-bottom"></div>
+          <div class="border-left"></div><div class="border-right"></div>
+          <div class="btn-row">
+            <span class="btn enable">Enable</span>
+            <span class="btn disable">Disable</span>
+            <span class="btn estop">E-Stop</span>
+            <span class="btn zero">Zero</span>
+          </div>
+          <svg class="gear" viewBox="0 0 30 30"><circle cx="15" cy="15" r="7" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="15" cy="15" r="3" fill="currentColor"/></svg>
+          <div class="circle-wrap">
+            <div class="ring"></div>
+            <div class="ring-text">hold hand here to start</div>
+          </div>
+          <div class="hud">FPS: 28.4&nbsp;&nbsp;&nbsp;hand: YES (Right 0.98) [OK]<br>state: READY (put right hand in the circle)</div>
+        </div>
+      </div>
+      <figure>
+        <figcaption style="text-align:center; max-width: 640px; margin: 0 auto 22px;">A recreation of the app window's layout — colors and caution-tape border match what's actually on screen.</figcaption>
+      </figure>
+
+      <div class="motion-grid">
+        <div class="motion-card">
+          <div class="icon-row"><svg class="icon sm"><use href="#i-hand"/></svg></div>
+          <strong>Caution border</strong>
+          <div class="result">Always there — just the frame, not a warning about anything specific.</div>
+        </div>
+        <div class="motion-card">
+          <div class="icon-row"><svg class="icon sm"><use href="#i-check"/></svg></div>
+          <strong>Button row, top-left</strong>
+          <div class="result">ENABLE / DISABLE / E-STOP / ZERO — see Section&nbsp;4 and the quick-reference card.</div>
+        </div>
+        <div class="motion-card">
+          <div class="icon-row"><svg class="icon sm"><use href="#i-hand"/></svg></div>
+          <strong>Circle, center</strong>
+          <div class="result">Green and says "hold hand here to start" while waiting; turns yellow with a filling ring while it's counting your 3-second hold.</div>
+        </div>
+        <div class="motion-card">
+          <div class="icon-row"><svg class="icon sm"><use href="#i-clock"/></svg></div>
+          <strong>Yellow text, bottom-left</strong>
+          <div class="result">Always tells you the current state in plain words — this is the first place to look if something seems off.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <!-- 6. ENGAGING TRACKING                                          -->
+  <!-- ============================================================ -->
+  <section class="panel good">
+    <div class="panel-head">
+      <span class="panel-num">6</span>
+      <h2>Getting tracking started</h2>
+    </div>
+    <div class="panel-body">
+      <p class="lede">The bottom-left text always names which hand to use — it's set per store and doesn't change on its own.</p>
+      <div class="step-row"><span class="bullet">1</span><div><strong>Hold the named hand inside the circle</strong>, fingers loosely open, and hold still.</div></div>
+      <div class="step-row"><span class="bullet">2</span><div><strong>Watch the ring fill in</strong> over about 3 seconds.</div></div>
+      <div class="step-row"><span class="bullet">3</span><div><strong>Status switches to TRACKING</strong> — now the arm follows your hand.</div></div>
+
+      <div class="callout warning">
+        <svg class="icon md accent"><use href="#i-hand"/></svg>
+        <div>
+          <span class="kicker">One hand only</span>
+          <p>The app watches for a single hand. If someone else's hand is also in frame, it may lock onto the wrong one — keep other hands out of view while driving the arm. A wrong hand shows an orange outline and "WRONG HAND" instead of green.</p>
+        </div>
+      </div>
+
+      <div class="callout good">
+        <svg class="icon md accent-good"><use href="#i-check"/></svg>
+        <div>
+          <span class="kicker">Losing tracking briefly is normal</span>
+          <p>A quick flicker (motion blur, hand half out of frame) is shrugged off automatically. Only a longer drop, or a very fast hand movement, sends the arm back to ready and re-arms the circle.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <!-- 7. HOW YOUR HAND DRIVES THE ARM                               -->
+  <!-- ============================================================ -->
+  <section class="panel amber">
+    <div class="panel-head">
+      <span class="panel-num">7</span>
+      <h2>How your hand drives the arm</h2>
+    </div>
+    <div class="panel-body">
+      <p class="lede">Once tracking, move naturally — small, smooth motions work better than fast, jerky ones.</p>
+
+      <div class="motion-grid">
+        <div class="motion-card">
+          <div class="icon-row">
+            <svg class="icon md"><use href="#i-hand"/></svg>
+            <svg class="icon md accent"><use href="#i-arrow-h"/></svg>
+          </div>
+          <strong>Slide left / right</strong>
+          <div class="result">Arm moves left / right</div>
+        </div>
+        <div class="motion-card">
+          <div class="icon-row">
+            <svg class="icon md"><use href="#i-hand"/></svg>
+            <svg class="icon md accent"><use href="#i-arrow-v"/></svg>
+          </div>
+          <strong>Raise / lower</strong>
+          <div class="result">Arm moves up / down (low down also tilts the gripper forward, like reaching onto a table)</div>
+        </div>
+        <div class="motion-card">
+          <div class="icon-row">
+            <svg class="icon sm"><use href="#i-hand"/></svg>
+            <svg class="icon md accent"><use href="#i-arrow-h"/></svg>
+            <svg class="icon lg"><use href="#i-hand"/></svg>
+          </div>
+          <strong>Move toward / away from the camera</strong>
+          <div class="result">Arm reaches forward / pulls back</div>
+        </div>
+        <div class="motion-card">
+          <div class="icon-row">
+            <svg class="icon md accent"><use href="#i-rotate"/></svg>
+          </div>
+          <strong>Twist your wrist</strong>
+          <div class="result">Gripper rolls / rotates</div>
+        </div>
+        <div class="motion-card">
+          <div class="icon-row">
+            <svg class="icon md"><use href="#i-pinch-open"/></svg>
+            <span style="color:var(--ink-faint)">→</span>
+            <svg class="icon md accent"><use href="#i-pinch-closed"/></svg>
+          </div>
+          <strong>Pinch thumb + index finger</strong>
+          <div class="result">Gripper closes (open fingers = gripper open)</div>
+        </div>
+      </div>
+
+      <h3 style="font-size:1.05rem; margin: 34px 0 12px;">Two hidden tricks</h3>
+      <div class="motion-grid">
+        <div class="motion-card">
+          <strong>🖕 Middle finger up, others curled, held ~1s</strong>
+          <div class="result">Arm returns to ready and shakes its wrist side to side, like shaking its head "no" — then returns to ready again.</div>
+        </div>
+        <div class="motion-card">
+          <strong>🤘 Thumb + pinky out, others curled, held ~1s</strong>
+          <div class="result">Arm returns to ready and does a little dance, then returns to ready again.</div>
+        </div>
+      </div>
+      <p style="margin-top:12px; color:var(--ink-faint); font-size:0.88rem;">Both are harmless and safe to trigger by accident — the arm always finishes back at its ready pose on its own.</p>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <!-- 8. THE GEAR ICON                                              -->
+  <!-- ============================================================ -->
+  <section class="panel steel">
+    <div class="panel-head">
+      <span class="panel-num">8</span>
+      <h2>The gear-icon menu</h2>
+    </div>
+    <div class="panel-body">
+      <p class="lede">Top-right corner has three small icons: a gear, a cube, and a floppy disk.</p>
+      <div class="trouble-grid">
+        <div class="trouble-card">
+          <svg class="icon md accent-good"><use href="#i-check"/></svg>
+          <div class="txt"><strong>Gear → hand selector</strong><span>Safe to change any time — switches which hand (left/right) the app follows. Handy between associates.</span></div>
+        </div>
+        <div class="trouble-card">
+          <svg class="icon md accent-danger"><use href="#i-cross"/></svg>
+          <div class="txt"><strong>Everything else in the gear menu</strong><span>Invert switches and the gripper slider are technician tuning — leave them as set.</span></div>
+        </div>
+        <div class="trouble-card">
+          <svg class="icon md accent-danger"><use href="#i-cross"/></svg>
+          <div class="txt"><strong>Cube and floppy-disk icons</strong><span>Workspace-size editor and saved presets — technician tools. Leave alone unless asked.</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <!-- 9. CLOSING DOWN                                               -->
+  <!-- ============================================================ -->
+  <section class="panel good">
+    <div class="panel-head">
+      <span class="panel-num">9</span>
+      <h2>Closing down</h2>
+    </div>
+    <div class="panel-body">
+      <div class="step-row"><span class="bullet">1</span><div><strong>Press DISABLE</strong> and wait for the arm to lower home before it goes limp.</div></div>
+      <div class="step-row"><span class="bullet">2</span><div><strong>Close the window</strong> (or press <kbd>Q</kbd>) as a backup — this disables it too.</div></div>
+      <div class="step-row"><span class="bullet">3</span><div><strong>Leave the computer running</strong> unless told otherwise.</div></div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <!-- 10. TROUBLESHOOTING                                           -->
+  <!-- ============================================================ -->
+  <section class="panel danger">
+    <div class="panel-head">
+      <span class="panel-num">10</span>
+      <h2>If something looks wrong</h2>
+    </div>
+    <div class="panel-body">
+      <div class="trouble-grid">
+        <div class="trouble-card">
+          <svg class="icon md accent"><use href="#i-hand"/></svg>
+          <div class="txt"><strong>Circle never fills in</strong><span>Confirm it's the hand named on screen, and improve lighting if the room's dim.</span></div>
+        </div>
+        <div class="trouble-card">
+          <svg class="icon md accent"><use href="#i-cross"/></svg>
+          <div class="txt"><strong>"WRONG HAND" on screen</strong><span>Switch hands, or use the gear icon's hand selector.</span></div>
+        </div>
+        <div class="trouble-card">
+          <svg class="icon md accent"><use href="#i-clock"/></svg>
+          <div class="txt"><strong>Arm suddenly returns to ready</strong><span>Normal — hand left frame or moved too fast. Just hold it in the circle again.</span></div>
+        </div>
+        <div class="trouble-card">
+          <svg class="icon md accent-danger"><use href="#i-estop"/></svg>
+          <div class="txt"><strong>Pressed E-STOP by accident</strong><span>Re-check the area is clear, then press <strong>ENABLE</strong> again — no need for DISABLE first, it recovers on its own.</span></div>
+        </div>
+        <div class="trouble-card">
+          <svg class="icon md accent"><use href="#i-webcam"/></svg>
+          <div class="txt"><strong>Camera view is black or frozen</strong><span>Check the webcam's USB cable, then close and reopen the app.</span></div>
+        </div>
+        <div class="trouble-card">
+          <svg class="icon md accent-danger"><use href="#i-cross"/></svg>
+          <div class="txt"><strong>ZERO was pressed accidentally</strong><span>It only works while disabled and does nothing while running — but don't press it again unless a technician has confirmed the arm is at its true home position.</span></div>
+        </div>
+        <div class="trouble-card">
+          <svg class="icon md accent-danger"><use href="#i-cross"/></svg>
+          <div class="txt"><strong>An on-screen error, or repeated ENABLE failures</strong><span>Press DISABLE, wait 5 seconds, try ENABLE once more. Still failing? Stop and call for support.</span></div>
+        </div>
+        <div class="trouble-card">
+          <svg class="icon md accent-danger"><use href="#i-estop"/></svg>
+          <div class="txt"><strong>Any motion that looks unsafe</strong><span><strong>E-STOP first, questions after.</strong> Then find a technician.</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <!-- QUICK REFERENCE CARD                                          -->
+  <!-- ============================================================ -->
+  <section class="panel">
+    <div class="ref-card">
+      <div class="title">
+        <svg class="icon md accent"><use href="#i-check"/></svg>
+        <h3>Quick reference — keep this near the kiosk</h3>
+      </div>
+      <div class="ref-grid">
+        <div>
+          <h4>Buttons</h4>
+          <ul class="ref-list">
+            <li><b style="color:var(--good)">ENABLE</b><span>power on + ready pose</span></li>
+            <li><b>DISABLE</b><span>home, then power off</span></li>
+            <li><b style="color:var(--danger)">E-STOP</b><span>instant stop</span></li>
+            <li><b>ZERO</b><span>technician only</span></li>
+          </ul>
+        </div>
+        <div>
+          <h4>Hand motions</h4>
+          <ul class="ref-list">
+            <li><b>Left / right</b><span>arm sideways</span></li>
+            <li><b>Up / down</b><span>arm height</span></li>
+            <li><b>Toward / away</b><span>arm reach</span></li>
+            <li><b>Twist wrist</b><span>gripper roll</span></li>
+            <li><b>Pinch</b><span>gripper close</span></li>
+          </ul>
+        </div>
+        <div>
+          <h4>Keyboard</h4>
+          <ul class="ref-list">
+            <li><b><kbd>Space</kbd></b><span>E-STOP</span></li>
+            <li><b><kbd>F</kbd></b><span>fullscreen</span></li>
+            <li><b><kbd>Q</kbd></b><span>quit (safely)</span></li>
+          </ul>
+        </div>
+        <div>
+          <h4>When in doubt</h4>
+          <ul class="ref-list">
+            <li><b style="color:var(--danger)">Stop first</b><span>hit E-STOP</span></li>
+            <li><b>Then</b><span>find a technician</span></li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="end-cap">
+    <p>
+      For anything not covered here — install, CAN wiring, calibration — see the
+      technician <a href="https://claude.ai/code/artifact/98178bc4-66a8-40e2-a26b-bdc0efa3e663" target="_blank" rel="noopener">reBot Arm Bring-Up</a> guide,
+      or the repo's own <a href="../README.md">README.md</a> and <a href="../CAN_SETUP.md">CAN_SETUP.md</a>.
+    </p>
+  </div>
+
+</div>
