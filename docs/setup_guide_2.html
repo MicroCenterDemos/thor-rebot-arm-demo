@@ -1,0 +1,1458 @@
+<title>reBot Arm Bring-Up</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Sans+Condensed:wght@600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+<style>
+  :root {
+    --paper: #f6f3ec;
+    --paper-raised: #efe9db;
+    --paper-sunken: #e6ded0;
+    --ink: #1f2420;
+    --ink-soft: #55594e;
+    --ink-faint: #8a8c7c;
+    --rule: #d9d2c0;
+
+    --amber: #a8660a;
+    --amber-fill: #f2a900;
+    --amber-wash: #f2e2bd;
+
+    --steel: #2b6079;
+    --steel-fill: #4c93b3;
+    --steel-wash: #d9e8ee;
+
+    --danger: #a3311d;
+    --danger-fill: #c1432a;
+    --danger-wash: #f3ded7;
+
+    --good: #3f6b34;
+    --good-wash: #dde8d5;
+
+    --code-bg: #1b1e1b;
+    --code-ink: #e8e4d8;
+    --code-soft: #9a9d8f;
+    --code-accent: #f2b33d;
+
+    --font-display: "IBM Plex Sans", "Segoe UI", Helvetica, Arial, sans-serif;
+    --font-cond: "IBM Plex Sans Condensed", "IBM Plex Sans", Arial, sans-serif;
+    --font-mono: "IBM Plex Mono", "SF Mono", Consolas, monospace;
+
+    color-scheme: light;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --paper: #16191a;
+      --paper-raised: #1f2323;
+      --paper-sunken: #121414;
+      --ink: #ece8dd;
+      --ink-soft: #b3b3a4;
+      --ink-faint: #74766a;
+      --rule: #33362f;
+
+      --amber: #f2b33d;
+      --amber-fill: #f2a900;
+      --amber-wash: #35301c;
+
+      --steel: #7fc1de;
+      --steel-fill: #4c93b3;
+      --steel-wash: #1c2c30;
+
+      --danger: #e2694f;
+      --danger-fill: #c1432a;
+      --danger-wash: #33201b;
+
+      --good: #90c47e;
+      --good-wash: #1f2a1b;
+
+      --code-bg: #101212;
+      --code-ink: #e8e4d8;
+      --code-soft: #8b8d80;
+      --code-accent: #f2b33d;
+
+      color-scheme: dark;
+    }
+  }
+
+  :root[data-theme="dark"] {
+    --paper: #16191a;
+    --paper-raised: #1f2323;
+    --paper-sunken: #121414;
+    --ink: #ece8dd;
+    --ink-soft: #b3b3a4;
+    --ink-faint: #74766a;
+    --rule: #33362f;
+
+    --amber: #f2b33d;
+    --amber-fill: #f2a900;
+    --amber-wash: #35301c;
+
+    --steel: #7fc1de;
+    --steel-fill: #4c93b3;
+    --steel-wash: #1c2c30;
+
+    --danger: #e2694f;
+    --danger-fill: #c1432a;
+    --danger-wash: #33201b;
+
+    --good: #90c47e;
+    --good-wash: #1f2a1b;
+
+    --code-bg: #101212;
+    --code-ink: #e8e4d8;
+    --code-soft: #8b8d80;
+    --code-accent: #f2b33d;
+
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--font-display);
+    font-size: 17px;
+    line-height: 1.65;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  a { color: var(--steel); }
+  :root[data-theme="light"] a, :root:not([data-theme="dark"]) a { color: var(--steel); }
+  a:focus-visible, button:focus-visible, .toc a:focus-visible {
+    outline: 2px solid var(--amber-fill);
+    outline-offset: 2px;
+  }
+
+  h1, h2, h3, h4 { font-family: var(--font-display); font-weight: 700; text-wrap: balance; margin: 0; }
+  p { margin: 0 0 1em; max-width: 66ch; }
+  ul, ol { max-width: 66ch; }
+
+  .kicker {
+    font-family: var(--font-cond);
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.09em;
+    font-size: 0.8rem;
+  }
+
+  /* ---------- shell ---------- */
+  .wrap { max-width: 900px; margin: 0 auto; padding: 0 24px 120px; }
+
+  .masthead {
+    padding: 64px 0 40px;
+    border-bottom: 1px solid var(--rule);
+  }
+  .masthead .kicker { color: var(--ink-faint); margin-bottom: 14px; }
+  .masthead h1 {
+    font-size: clamp(2.1rem, 5vw, 3rem);
+    line-height: 1.08;
+    letter-spacing: -0.01em;
+  }
+  .masthead .dek {
+    margin-top: 18px;
+    font-size: 1.1rem;
+    color: var(--ink-soft);
+    max-width: 60ch;
+  }
+
+  .spec-strip {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 1px;
+    background: var(--rule);
+    border: 1px solid var(--rule);
+    margin-top: 32px;
+  }
+  .spec-strip div { background: var(--paper); padding: 14px 16px; }
+  .spec-strip .k { font-family: var(--font-cond); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--ink-faint); margin-bottom: 4px; }
+  .spec-strip .v { font-family: var(--font-mono); font-size: 0.92rem; }
+
+  /* ---------- sticky chooser ---------- */
+  .chooser {
+    position: sticky; top: 0; z-index: 20;
+    background: var(--paper);
+    border-bottom: 1px solid var(--rule);
+    backdrop-filter: blur(6px);
+  }
+  .chooser-inner {
+    max-width: 900px; margin: 0 auto; padding: 12px 24px;
+    display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+  }
+  .chooser-label { font-family: var(--font-cond); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--ink-faint); margin-right: 4px; }
+  .chooser a.pill {
+    font-family: var(--font-cond);
+    font-weight: 600;
+    font-size: 0.88rem;
+    text-decoration: none;
+    padding: 8px 16px;
+    border-radius: 3px;
+    border: 1px solid var(--rule);
+    color: var(--ink);
+    white-space: nowrap;
+  }
+  .chooser a.pill.amber { border-color: color-mix(in srgb, var(--amber-fill) 55%, var(--rule)); }
+  .chooser a.pill.amber:hover { background: var(--amber-wash); color: var(--amber); }
+  .chooser a.pill.steel { border-color: color-mix(in srgb, var(--steel-fill) 55%, var(--rule)); }
+  .chooser a.pill.steel:hover { background: var(--steel-wash); color: var(--steel); }
+
+  /* ---------- track framing ---------- */
+  .track-banner {
+    margin-top: 56px;
+    padding: 22px 24px;
+    border-left: 5px solid var(--rail);
+    background: var(--rail-wash);
+  }
+  .track-banner .kicker { color: var(--rail); }
+  .track-banner h2 { font-size: 1.7rem; margin-top: 6px; }
+  .track-banner p { margin-top: 10px; margin-bottom: 0; color: var(--ink-soft); }
+
+  .track-store { --rail: var(--amber); --rail-wash: var(--amber-wash); }
+  .track-tech  { --rail: var(--steel); --rail-wash: var(--steel-wash); }
+
+  .in-track-toc {
+    margin: 18px 0 0;
+    padding: 14px 18px;
+    border: 1px dashed var(--rule);
+    display: flex; flex-wrap: wrap; gap: 6px 18px;
+    font-family: var(--font-mono);
+    font-size: 0.84rem;
+  }
+  .in-track-toc a { text-decoration: none; color: var(--ink-soft); }
+  .in-track-toc a:hover { color: var(--rail); }
+  .in-track-toc span.n { color: var(--ink-faint); margin-right: 6px; }
+
+  section.step {
+    margin-top: 40px;
+    padding-left: 22px;
+    border-left: 3px solid var(--rule);
+  }
+  section.step.on-store { border-left-color: color-mix(in srgb, var(--amber) 35%, var(--rule)); }
+  section.step.on-tech { border-left-color: color-mix(in srgb, var(--steel) 35%, var(--rule)); }
+
+  .step .step-no {
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    color: var(--ink-faint);
+    display: block;
+    margin-bottom: 6px;
+  }
+  section.step h3 { font-size: 1.28rem; margin-bottom: 12px; }
+  section.step h4 { font-size: 1rem; margin: 20px 0 8px; color: var(--ink-soft); }
+
+  /* ---------- callouts ---------- */
+  .callout {
+    max-width: 66ch;
+    margin: 18px 0;
+    padding: 14px 16px;
+    border-radius: 4px;
+    border: 1px solid var(--rule);
+    background: var(--paper-raised);
+  }
+  .callout .kicker { display: block; margin-bottom: 6px; }
+  .callout p:last-child { margin-bottom: 0; }
+  .callout.danger { border-color: color-mix(in srgb, var(--danger-fill) 45%, var(--rule)); background: var(--danger-wash); }
+  .callout.danger .kicker { color: var(--danger); }
+  .callout.warning { border-color: color-mix(in srgb, var(--amber-fill) 45%, var(--rule)); background: var(--amber-wash); }
+  .callout.warning .kicker { color: var(--amber); }
+  .callout.note { border-color: color-mix(in srgb, var(--steel-fill) 45%, var(--rule)); background: var(--steel-wash); }
+  .callout.note .kicker { color: var(--steel); }
+  .callout.good { border-color: color-mix(in srgb, var(--good) 45%, var(--rule)); background: var(--good-wash); }
+  .callout.good .kicker { color: var(--good); }
+
+  /* ---------- checklists ---------- */
+  ul.checklist { list-style: none; padding: 0; margin: 16px 0; }
+  ul.checklist li {
+    position: relative;
+    padding: 3px 0 3px 32px;
+    margin-bottom: 8px;
+  }
+  ul.checklist li::before {
+    content: "";
+    position: absolute; left: 0; top: 5px;
+    width: 16px; height: 16px;
+    border: 2px solid var(--ink-faint);
+    border-radius: 3px;
+  }
+
+  ol.steps { list-style: none; counter-reset: stepnum; padding: 0; margin: 16px 0; }
+  ol.steps li {
+    counter-increment: stepnum;
+    position: relative;
+    padding: 2px 0 16px 40px;
+    margin: 0;
+  }
+  ol.steps li::before {
+    content: counter(stepnum);
+    position: absolute; left: 0; top: 0;
+    width: 26px; height: 26px;
+    border-radius: 50%;
+    background: var(--rail, var(--ink-faint));
+    color: var(--paper);
+    font-family: var(--font-mono);
+    font-weight: 600;
+    font-size: 0.82rem;
+    display: flex; align-items: center; justify-content: center;
+  }
+  ol.steps li strong { display: block; margin-bottom: 2px; }
+
+  /* ---------- console / commands ---------- */
+  .console {
+    background: var(--code-bg);
+    color: var(--code-ink);
+    border-radius: 6px;
+    margin: 16px 0;
+    overflow: hidden;
+    max-width: 66ch;
+  }
+  .console .console-bar {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 7px 14px;
+    background: color-mix(in srgb, var(--code-bg) 80%, white 6%);
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    color: var(--code-soft);
+    letter-spacing: 0.04em;
+  }
+  .console pre {
+    margin: 0; padding: 14px 16px 16px;
+    overflow-x: auto;
+    font-family: var(--font-mono);
+    font-size: 0.86rem;
+    line-height: 1.55;
+  }
+  .console .c { color: var(--code-soft); }
+  .console .accent { color: var(--code-accent); }
+
+  code, kbd {
+    font-family: var(--font-mono);
+    font-size: 0.88em;
+    background: var(--paper-sunken);
+    padding: 0.1em 0.4em;
+    border-radius: 3px;
+  }
+  kbd { border: 1px solid var(--rule); }
+
+  /* ---------- tables ---------- */
+  .table-wrap { overflow-x: auto; margin: 18px 0; }
+  table.ref {
+    border-collapse: collapse;
+    width: 100%;
+    min-width: 480px;
+    font-size: 0.92rem;
+  }
+  table.ref th, table.ref td {
+    text-align: left;
+    padding: 9px 14px;
+    border-bottom: 1px solid var(--rule);
+    vertical-align: top;
+  }
+  table.ref th {
+    font-family: var(--font-cond);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    font-size: 0.74rem;
+    color: var(--ink-faint);
+    font-weight: 600;
+  }
+  table.ref td.mono, table.ref code { font-family: var(--font-mono); }
+  table.ref tr:last-child td { border-bottom: none; }
+
+  .kv-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 1px;
+    background: var(--rule);
+    border: 1px solid var(--rule);
+    margin: 18px 0;
+    max-width: 620px;
+  }
+  .kv-grid div { background: var(--paper); padding: 12px 14px; }
+  .kv-grid .k { font-family: var(--font-cond); font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.07em; color: var(--ink-faint); }
+  .kv-grid .v { font-family: var(--font-mono); font-size: 1.02rem; margin-top: 3px; }
+
+  /* ---------- diagram ---------- */
+  .diagram-frame {
+    margin: 20px 0;
+    padding: 18px;
+    border: 1px solid var(--rule);
+    background: var(--paper-raised);
+    overflow-x: auto;
+  }
+  .diagram-frame svg { display: block; min-width: 640px; }
+  .diagram-caption { margin-top: 10px; font-size: 0.84rem; color: var(--ink-faint); }
+
+  /* ---------- misc ---------- */
+  hr.div { border: none; border-top: 1px solid var(--rule); margin: 64px 0 0; }
+
+  .end-cap {
+    margin-top: 30px;
+    padding-top: 30px;
+    color: var(--ink-faint);
+    font-size: 0.88rem;
+  }
+  .end-cap a { color: var(--ink-soft); }
+
+  .env-var-name { font-family: var(--font-mono); font-size: 0.86em; color: var(--steel); }
+
+  @media (max-width: 600px) {
+    .masthead { padding: 44px 0 28px; }
+    body { font-size: 16px; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    * { scroll-behavior: auto !important; }
+  }
+
+  html { scroll-behavior: smooth; }
+</style>
+
+<div class="wrap">
+
+  <header class="masthead">
+    <div class="kicker">Field Manual · reBot Arm B601-RS · Hand-Teleop Kiosk</div>
+    <h1>reBot Arm Bring-Up</h1>
+    <p class="dek">
+      Two guides in one. If you work the sales floor, you want
+      <a href="#store">Part One</a> — plug it in, turn it on, drive it safely.
+      If you're preparing a machine before it ships to a store, you want
+      <a href="#tech">Part Two</a> — the software install, the CAN wiring,
+      and what to check before you trust it near people.
+    </p>
+    <div class="spec-strip">
+      <div><div class="k">Arm</div><div class="v">reBot Arm B601-RS</div></div>
+      <div><div class="k">Actuation</div><div class="v">RobStride motors · CAN bus</div></div>
+      <div><div class="k">Host</div><div class="v">NVIDIA Jetson AGX Thor · Ubuntu 24.04 (aarch64)</div></div>
+      <div><div class="k">Input</div><div class="v">Single webcam, one hand</div></div>
+      <div><div class="k">Power</div><div class="v">48 V · 12.5 A · XT30</div></div>
+    </div>
+  </header>
+
+  <nav class="chooser" aria-label="Choose a track">
+    <div class="chooser-inner">
+      <span class="chooser-label">Jump to</span>
+      <a class="pill amber" href="#store">🡒 Part One — Store Floor Quick Start</a>
+      <a class="pill steel" href="#tech">🡒 Part Two — Technician Setup</a>
+    </div>
+  </nav>
+
+  <!-- ================================================================ -->
+  <!-- PART ONE — STORE FLOOR                                            -->
+  <!-- ================================================================ -->
+
+  <div class="track-store">
+  <section id="store" class="track-banner">
+    <div class="kicker">Part One</div>
+    <h2>Store Floor Quick Start</h2>
+    <p>
+      For opening, closing, and running the kiosk day to day. No terminal,
+      no typing — everything here is a plug, a button, or a hand gesture.
+      A technician has already installed the software (Part Two) before
+      this machine reached you.
+    </p>
+    <div class="in-track-toc">
+      <a href="#store-safety"><span class="n">A.</span>Before you touch anything</a>
+      <a href="#store-place"><span class="n">B.</span>Placing the arm</a>
+      <a href="#store-power"><span class="n">C.</span>Connecting power</a>
+      <a href="#store-cables"><span class="n">D.</span>Camera &amp; computer cables</a>
+      <a href="#store-start"><span class="n">E.</span>Turning it on</a>
+      <a href="#store-drive"><span class="n">F.</span>Driving the arm</a>
+      <a href="#store-close"><span class="n">G.</span>Closing down</a>
+      <a href="#store-trouble"><span class="n">H.</span>If something's wrong</a>
+    </div>
+  </section>
+
+  <section id="store-safety" class="step on-store">
+    <span class="step-no">A</span>
+    <h3>Before you touch anything</h3>
+    <p>
+      This is a real motorized arm, not a display prop. It moves with
+      enough force to hurt someone if it's crowded. Three rules cover
+      almost everything:
+    </p>
+    <ul class="checklist">
+      <li>Keep the space in front of and around the arm clear — at least
+        <strong>1 metre (about an arm's length plus a step)</strong> — of
+        people, product, and cables, whenever it's powered on.</li>
+      <li>Never plug or unplug the power connector while the power supply
+        is switched on. Turn the power supply off first, every time.</li>
+      <li>If anything looks, sounds, or moves wrong — stop. Hit
+        <strong>E-STOP</strong> (see <a href="#store-drive">Section F</a>)
+        and go to <a href="#store-trouble">Section H</a>.</li>
+    </ul>
+    <div class="callout danger">
+      <span class="kicker">Know this before power-on</span>
+      <p>
+        The big red <strong>E-STOP</strong> button on screen, or the
+        <kbd>Space</kbd> bar on the keyboard, cuts power to the motors
+        immediately — no countdown, no finishing its current move. If
+        you're ever unsure whether to stop it, stop it. That's what it's
+        for.
+      </p>
+    </div>
+  </section>
+
+  <section id="store-place" class="step on-store">
+    <span class="step-no">B</span>
+    <h3>Placing the arm</h3>
+    <p>
+      In normal operation the arm shouldn't need to be moved or
+      re-mounted on the floor — it should already be bolted to its base
+      plate or platform by the time it reaches you. If it does need to be
+      set down or re-positioned:
+    </p>
+    <ul class="checklist">
+      <li>Set it on a flat, stable surface that won't tip, wobble, or
+        slide when the arm swings its full reach.</li>
+      <li>Leave clearance on <em>every</em> side, not just the front — the
+        base can rotate the whole arm around.</li>
+      <li>Route the power and CAN cables so nobody can trip on them or
+        snag them while walking past.</li>
+    </ul>
+  </section>
+
+  <section id="store-power" class="step on-store">
+    <span class="step-no">C</span>
+    <h3>Connecting power</h3>
+    <p>
+      The arm runs on its own dedicated power brick — 48&nbsp;volts, a
+      thick <strong>XT30</strong> connector — separate from the Jetson
+      computer's own power. The voltage switch on the side of the supply
+      is already set correctly for this store's outlets; you shouldn't
+      need to touch it.
+    </p>
+    <ol class="steps">
+      <li><strong>Power supply switched off first.</strong> Confirm the
+        rocker switch on the power brick is in the <strong>Off</strong>
+        position before connecting anything.</li>
+      <li><strong>Connect the XT30 connector</strong> between the power
+        supply and the arm's base. It's keyed to go in one way — don't
+        force it; if it doesn't slide in smoothly, flip it over.</li>
+      <li><strong>Plug the power brick into the wall</strong>, then switch
+        it <strong>On</strong>. You won't see the arm move yet — it
+        doesn't move until the app enables it (Section F).</li>
+    </ol>
+    <div class="callout warning">
+      <span class="kicker">Never hot-plug</span>
+      <p>
+        Always switch the power supply <strong>off</strong> before
+        connecting or disconnecting the XT30 connector. Plugging it in
+        live can damage a motor controller.
+      </p>
+    </div>
+  </section>
+
+  <section id="store-cables" class="step on-store">
+    <span class="step-no">D</span>
+    <h3>Camera &amp; computer cables</h3>
+    <p>
+      These normally stay connected permanently, but if the kiosk's ever
+      been moved or serviced, check three cables at the small Jetson
+      computer box:
+    </p>
+    <div class="kv-grid">
+      <div><div class="k">Webcam</div><div class="v">USB port</div></div>
+      <div><div class="k">Arm link</div><div class="v">CAN-USB adapter, USB port</div></div>
+      <div><div class="k">Display</div><div class="v">HDMI to the monitor</div></div>
+    </div>
+    <p>
+      The small black USB dongle between the computer and the arm's cable
+      is the CAN adapter — it's how the computer talks to the arm's
+      motors. It has a small 3-position switch on its side; leave it
+      exactly where it is unless a technician tells you otherwise (see
+      <a href="#tech-can">Part Two, CAN adapter switch</a> if it ever
+      needs checking).
+    </p>
+  </section>
+
+  <section id="store-start" class="step on-store">
+    <span class="step-no">E</span>
+    <h3>Turning it on</h3>
+    <ol class="steps">
+      <li><strong>Power on the Jetson computer</strong> and let it finish
+        starting up.</li>
+      <li><strong>Double-click the "reBot Arm Teleop" icon</strong> on the
+        desktop. A window opens showing the camera view with a caution-tape
+        border and a row of buttons in the top-left.</li>
+      <li><strong>Press <span style="color:var(--good)">ENABLE</span>.</strong>
+        The arm energizes and raises itself to a ready position — it will
+        move on its own for a second, so make sure the area is clear first
+        (Section A).</li>
+    </ol>
+  </section>
+
+  <section id="store-drive" class="step on-store">
+    <span class="step-no">F</span>
+    <h3>Driving the arm</h3>
+    <p>
+      One hand, held up in front of the camera, drives the whole arm.
+      The on-screen text at the bottom-left always says what state it's
+      in.
+    </p>
+    <ol class="steps">
+      <li><strong>Hold the correct hand up inside the green circle</strong>
+        shown on screen, and hold it still for about 3 seconds. The
+        circle fills in as a countdown — once it completes, the status
+        changes to <strong>TRACKING</strong>.</li>
+      <li><strong>Move your hand naturally</strong> — side to side moves
+        the arm sideways, up and down changes its height, moving your
+        hand toward or away from the camera reaches the arm forward or
+        back, twisting your wrist rolls the gripper, and pinching your
+        thumb and index finger together closes it.</li>
+      <li><strong>Step away or drop your hand</strong> to stop — the arm
+        holds its last position briefly, then returns to the ready pose
+        and waits for the circle again.</li>
+    </ol>
+    <div class="table-wrap">
+      <table class="ref">
+        <thead><tr><th>Button</th><th>What it does</th></tr></thead>
+        <tbody>
+          <tr><td><strong style="color:var(--good)">ENABLE</strong></td><td>Powers the motors on and raises the arm to its ready position.</td></tr>
+          <tr><td><strong>DISABLE</strong></td><td>Lowers the arm gently home first, then powers the motors off. Use this at the end of the day.</td></tr>
+          <tr><td><strong style="color:var(--danger)">E-STOP</strong> / <kbd>Space</kbd></td><td>Cuts power immediately, no homing motion. Use any time something looks wrong.</td></tr>
+          <tr><td><strong>ZERO</strong></td><td>Technician-only. Never press this unless someone has told you the arm is physically at its true home position.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Two hidden gestures are just for fun and are safe to trigger by
+      accident — a middle finger held up makes the arm shake its wrist
+      like shaking its head "no," and a "rock on" hand shape (thumb and
+      pinky out) makes it do a little dance. Both return to the ready
+      pose afterward on their own.
+    </p>
+  </section>
+
+  <section id="store-close" class="step on-store">
+    <span class="step-no">G</span>
+    <h3>Closing down</h3>
+    <ol class="steps">
+      <li><strong>Press DISABLE</strong> and wait for the arm to finish
+        lowering to home before it goes limp.</li>
+      <li><strong>Close the app window</strong> (or press <kbd>Q</kbd>) —
+        this disables the arm automatically too, as a backup.</li>
+      <li><strong>Leave the Jetson computer running</strong> unless told
+        otherwise — no need to shut it down nightly.</li>
+    </ol>
+  </section>
+
+  <section id="store-trouble" class="step on-store">
+    <span class="step-no">H</span>
+    <h3>If something's wrong</h3>
+    <div class="table-wrap">
+      <table class="ref">
+        <thead><tr><th>You see…</th><th>Try this</th></tr></thead>
+        <tbody>
+          <tr><td>The circle never fills in / hand isn't tracked</td>
+              <td>Make sure it's the hand named at the bottom of the
+              screen ("put <em>right</em>/<em>left</em> hand in the
+              circle") — the app only follows one hand at a time. Improve
+              the lighting on your hand if the room is dim.</td></tr>
+          <tr><td>Text says <code>WRONG HAND</code></td>
+              <td>Switch hands, or ask a technician to change the hand
+              setting in the gear-icon menu.</td></tr>
+          <tr><td>The arm suddenly returns to ready mid-use</td>
+              <td>Normal — happens if your hand left the frame or moved
+              very fast. Just hold it in the circle again.</td></tr>
+          <tr><td>ENABLE does nothing / an error appears on screen</td>
+              <td>Press DISABLE, wait 5 seconds, try ENABLE again once.
+              If it still fails, stop and call for support — don't keep
+              retrying.</td></tr>
+          <tr><td>The arm moves in a way that looks unsafe</td>
+              <td><strong>E-STOP first, questions after.</strong> Then
+              call for support.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout danger">
+      <span class="kicker">When in doubt, stop</span>
+      <p>
+        Nobody has ever been criticized for pressing E-STOP too early.
+        Hit it, then find a technician — don't try to diagnose a moving
+        arm yourself.
+      </p>
+    </div>
+  </section>
+  </div>
+
+  <hr class="div">
+
+  <!-- ================================================================ -->
+  <!-- PART TWO — TECHNICIAN                                             -->
+  <!-- ================================================================ -->
+
+  <div class="track-tech">
+  <section id="tech" class="track-banner">
+    <div class="kicker">Part Two</div>
+    <h2>Technician Setup</h2>
+    <p>
+      For whoever preps a machine before it ships to a store, or
+      recovers one after a hardware swap. Assumes comfort with a Linux
+      terminal. Store staff should never need this section.
+    </p>
+    <div class="in-track-toc">
+      <a href="#tech-overview"><span class="n">1.</span>What you're building</a>
+      <a href="#tech-flash"><span class="n">2.</span>Flashing the Jetson AGX Thor</a>
+      <a href="#tech-hardware"><span class="n">3.</span>Hardware checklist</a>
+      <a href="#tech-assembly"><span class="n">4.</span>Physical setup &amp; power</a>
+      <a href="#tech-source"><span class="n">5.</span>Getting the app code onto a machine</a>
+      <a href="#tech-install"><span class="n">6.</span>Running install.sh</a>
+      <a href="#tech-pcan"><span class="n">7.</span>CAN adapter setup (PCAN driver + can_arm)</a>
+      <a href="#tech-can"><span class="n">8.</span>Verifying CAN comms</a>
+      <a href="#tech-firstrun"><span class="n">9.</span>First-run checklist</a>
+      <a href="#tech-known"><span class="n">10.</span>Known issues</a>
+      <a href="#tech-update"><span class="n">11.</span>Updating a deployed machine</a>
+      <a href="#tech-reference"><span class="n">12.</span>Reference</a>
+    </div>
+  </section>
+
+
+  <section id="tech-overview" class="step on-tech">
+    <span class="step-no">1</span>
+    <h3>What you're building</h3>
+    <p>
+      The kiosk app (<code>rebot_hand_teleop</code>) is a standalone
+      OpenCV/MediaPipe program that talks to the arm through Seeed's
+      low-level Python control library — <strong>not</strong> through the
+      full ROS2 workspace. That matters: it means you do <em>not</em>
+      need to install ROS2, build the <code>rebotarm_ros2</code> colcon
+      workspace, or install MoveIt to run this app. Only one small piece
+      of that ecosystem is actually used.
+    </p>
+    <div class="diagram-frame">
+      <svg viewBox="0 0 720 220" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Signal and power path from webcam and CAN adapter through the Jetson host to the arm, with a separate power supply feeding the arm directly">
+        <defs>
+          <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--ink-soft)"></path>
+          </marker>
+        </defs>
+        <!-- data path -->
+        <g font-family="IBM Plex Mono, monospace" font-size="12">
+          <rect x="10" y="30" width="120" height="50" rx="4" fill="none" stroke="var(--steel)" stroke-width="1.5"></rect>
+          <text x="70" y="60" fill="var(--ink)" text-anchor="middle">Webcam</text>
+
+          <rect x="190" y="20" width="150" height="70" rx="4" fill="var(--steel-wash)" stroke="var(--steel)" stroke-width="1.5"></rect>
+          <text x="265" y="50" fill="var(--ink)" text-anchor="middle">Jetson host</text>
+          <text x="265" y="68" fill="var(--ink-soft)" text-anchor="middle" font-size="10.5">app.py + handteleop env</text>
+
+          <rect x="400" y="30" width="150" height="50" rx="4" fill="none" stroke="var(--steel)" stroke-width="1.5"></rect>
+          <text x="475" y="52" fill="var(--ink)" text-anchor="middle">CAN-USB adapter</text>
+          <text x="475" y="67" fill="var(--ink-soft)" text-anchor="middle" font-size="10.5">renamed can_arm</text>
+
+          <rect x="610" y="20" width="100" height="70" rx="4" fill="var(--steel-wash)" stroke="var(--steel)" stroke-width="1.5"></rect>
+          <text x="660" y="50" fill="var(--ink)" text-anchor="middle">Arm</text>
+          <text x="660" y="68" fill="var(--ink-soft)" text-anchor="middle" font-size="10.5">6 joints +</text>
+          <text x="660" y="80" fill="var(--ink-soft)" text-anchor="middle" font-size="10.5">gripper</text>
+
+          <line x1="130" y1="55" x2="188" y2="55" stroke="var(--ink-soft)" stroke-width="1.5" marker-end="url(#arrow)"></line>
+          <line x1="340" y1="55" x2="398" y2="55" stroke="var(--ink-soft)" stroke-width="1.5" marker-end="url(#arrow)"></line>
+          <text x="369" y="45" fill="var(--ink-faint)" text-anchor="middle" font-size="10">USB</text>
+          <line x1="550" y1="55" x2="608" y2="55" stroke="var(--ink-soft)" stroke-width="1.5" marker-end="url(#arrow)"></line>
+          <text x="579" y="45" fill="var(--ink-faint)" text-anchor="middle" font-size="10">CAN · 1 Mbps</text>
+
+          <!-- power path -->
+          <rect x="435" y="150" width="180" height="46" rx="4" fill="var(--amber-wash)" stroke="var(--amber)" stroke-width="1.5"></rect>
+          <text x="525" y="178" fill="var(--ink)" text-anchor="middle">48 V / 12.5 A supply</text>
+          <line x1="660" y1="150" x2="660" y2="92" stroke="var(--amber)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow)"></line>
+          <text x="700" y="120" fill="var(--amber)" text-anchor="end" font-size="10">XT30</text>
+        </g>
+      </svg>
+      <p class="diagram-caption">Solid lines: data (USB / CAN). Dashed line: power — the arm's motor supply is separate from the Jetson's own power and never routes through it.</p>
+    </div>
+    <p>
+      <code>robot_control.py</code> imports
+      <code>reBotArm_control_py</code> directly by filesystem path (its
+      own <code>pyproject.toml</code> caps Python below what this app's
+      conda env uses, so it can't be pip-installed normally) — see
+      <a href="#tech-source">Section 5</a>.
+    </p>
+  </section>
+
+    <section id="tech-flash" class="step on-tech">
+    <span class="step-no">2</span>
+    <h3>Flashing the Jetson AGX Thor</h3>
+    <p>
+      Skip this whole section if the Thor arrived with Ubuntu already on
+      it (e.g. it's a machine being recovered/re-imaged, not a bare
+      board). Everything from <a href="#tech-hardware">Section 3</a>
+      onward assumes the board is already running <strong>Ubuntu 24.04
+      (aarch64)</strong> from its internal NVMe — AGX Thor has no eMMC, SD,
+      or default USB boot, so this is the only supported target.
+    </p>
+    <h4>Jetson ISO install (no Ubuntu host needed)</h4>
+    <p>
+      Works from a Windows, macOS, or Linux laptop — that
+      machine is only used to download the image and write a USB drive,
+      it never needs to run Ubuntu itself.
+    </p>
+    <ol class="steps">
+      <li><strong>Download the Jetson ISO</strong> for the current
+        JetPack release (JetPack 7.x / Jetson Linux, Ubuntu 24.04-based)
+        matching AGX Thor from NVIDIA's JetPack downloads page.</li>
+      <li><strong>Write it to a USB drive</strong> (16&nbsp;GB or larger)
+        with <a href="https://etcher.balena.io/" target="_blank" rel="noopener">Balena Etcher</a>
+        or an equivalent image-writing tool. Wait for write + verify to
+        finish before removing the drive.</li>
+      <li><strong>Boot the Thor from the USB drive</strong> and follow
+        the on-screen installer.</li>
+      <li><strong>Accept the QSPI firmware capsule update</strong> if/when
+        prompted — don't skip it, and don't cut power mid-update.</li>
+      <li><strong>Target the onboard NVMe</strong> when asked where to
+        install — it's the only supported storage target on this board.</li>
+      <li><strong>Remove the USB drive</strong> when the installer says
+        to, then let the board boot into Ubuntu's first-boot setup
+        (create the local user/password).</li>
+    </ol>
+
+    <div class="callout danger">
+      <span class="kicker">Critical &mdash; device name and password</span>
+      <p>
+        When the first-boot setup asks for a device/computer name and a
+        password, use <strong>exactly</strong> these values &mdash; every
+        other step in this guide, <code>install.sh</code>, and remote
+        support access assume this machine identifies itself this way:
+      </p>
+      <ul class="checklist">
+        <li>Device name: <code>microcenter</code></li>
+        <li>Password: <code>M1cr0C3nt3r</code></li>
+      </ul>
+    </div>
+
+    <div class="callout note">
+      <span class="kicker">Connect to Wi-Fi</span>
+      <p>
+        Once you reach the desktop, click the sound/power icon in the
+        top-right of the screen and connect to the store's Wi-Fi, if you
+        didn't already set it up during the Ubuntu install.
+      </p>
+    </div>
+
+    <div class="callout note">
+      <span class="kicker">Verify the install</span>
+      <div class="console">
+        <div class="console-bar"><span>technician@jetson</span><span>bash</span></div>
+        <pre>cat /etc/nv_tegra_release   <span class="c"># Jetson Linux / L4T version actually installed</span>
+uname -a                    <span class="c"># confirm aarch64 kernel</span>
+lsb_release -a               <span class="c"># confirm Ubuntu 24.04 base</span>
+df -h                        <span class="c"># confirm NVMe is the root filesystem</span>
+systemctl is-active systemd-networkd   <span class="c"># needed later for CAN auto-naming, Sections 6–7</span></pre>
+      </div>
+      <p>
+        If a different JetPack release put a different base Ubuntu
+        version on the board, the rest of this guide and
+        <code>install.sh</code> may still mostly work (the platform
+        check only warns, it doesn't block) — but the CAN auto-naming
+        step specifically assumes <code>systemd-networkd</code> is
+        active, so confirm that regardless.
+      </p>
+    </div>
+    <p class="diagram-caption">
+      Full official detail: <a href="https://docs.nvidia.com/jetson/agx-thor-devkit/user-guide/latest/index.html" target="_blank" rel="noopener">Jetson AGX Thor Developer Kit User Guide</a>
+      — check it for the current JetPack version and any installer changes
+      since this was written.
+    </p>
+  </section>
+
+<section id="tech-hardware" class="step on-tech">
+    <span class="step-no">3</span>
+    <h3>Hardware checklist</h3>
+    <ul class="checklist">
+      <li>reBot Arm B601-RS (RobStride motors, CAN variant — <em>not</em> the DM/serial variant)</li>
+      <li>NVIDIA Jetson AGX Thor running Ubuntu 24.04 (aarch64) with a monitor, keyboard/mouse or SSH access — see <a href="#tech-flash">Section 2</a> if it isn't flashed yet</li>
+      <li>48 V / 12.5 A MeanWell power supply with XT30 2+2 output, correct wall cord for the region</li>
+      <li>PEAK PCAN-USB-compatible adapter (USB vendor:product <code>0c72:000c</code>), 3-way termination switch set to <strong>120R</strong></li>
+      <li>A USB webcam (or the Jetson's own camera, if supported)</li>
+    </ul>
+  </section>
+
+  <section id="tech-assembly" class="step on-tech">
+    <span class="step-no">4</span>
+    <h3>Physical setup &amp; power</h3>
+    <div class="callout danger">
+      <span class="kicker">Assembly instructions</span>
+      <p>
+        Full assembly video/photos live on Seeed's own wiki — follow that
+        for mechanical assembly if you're building from an unassembled kit:
+        <a href="https://wiki.seeedstudio.com/rebot_b601_rs_getting_started/" target="_blank" rel="noopener">reBot Arm B601-RS Quick Start (Seeed Studio Wiki)</a>.
+        <strong>Skip Steps 1&ndash;5 of Seeed's own &ldquo;Software Setup and
+        Calibration Workflow&rdquo; on that page</strong> &mdash; this repo's
+        <code>install.sh</code> (<a href="#tech-install">Section 6</a>)
+        installs the Python side of what those steps cover. The one
+        exception is the PCAN-USB kernel driver, which <code>install.sh</code>
+        does <em>not</em> build &mdash; that's covered in
+        <a href="#tech-pcan">Section 7</a>. The specs that matter most
+        for bring-up:
+      </p>
+    </div>
+    <div class="kv-grid">
+      <div><div class="k">Voltage</div><div class="v">48 V</div></div>
+      <div><div class="k">Current</div><div class="v">12.5 A</div></div>
+      <div><div class="k">Connector</div><div class="v">XT30 2+2</div></div>
+      <div><div class="k">CAN bitrate</div><div class="v">1,000,000 bps</div></div>
+      <div><div class="k">Screwdriver torque</div><div class="v">3–6 kgf·cm</div></div>
+      <div><div class="k">Min. clearance</div><div class="v">1 m during operation</div></div>
+    </div>
+    <div class="callout danger">
+      <span class="kicker">From the vendor's own guide</span>
+      <p>
+        "Do not hot-plug motors; disconnect the power supply before
+        plugging/unplugging the XT30 2+2 connector." Set the power
+        supply's voltage selector switch to <strong>230 V</strong> for a
+        220 V mains supply, or <strong>115 V</strong> for a 110 V supply
+        — check it before first power-on, every unit.
+      </p>
+    </div>
+    <p>
+      Generic RobStride documentation lists 500,000 bps as the default
+      CAN bitrate — <strong>that is wrong for this arm.</strong> This
+      arm's motors are configured for 1,000,000 bps; using 500,000 bps
+      produces total silence with no error (neither side can decode the
+      other's bit timing), which is easy to mistake for a hardware fault.
+      See <a href="#tech-can">Section 8</a>.
+    </p>
+  </section>
+
+  <section id="tech-source" class="step on-tech">
+    <span class="step-no">5</span>
+    <h3>Getting the app code onto a new machine</h3>
+    <p>
+      The app code lives in Micro Center's GitHub org. No git experience
+      needed — download it as a zip:
+    </p>
+    <ol class="steps">
+      <li><strong>Go to the repo</strong>:
+        <a href="https://github.com/MicroCenterDemos/thor-rebot-arm-demo/tree/main" target="_blank" rel="noopener">github.com/MicroCenterDemos/thor-rebot-arm-demo</a>.</li>
+      <li><strong>Click the green <code>&lt;&gt; Code</code> button</strong>,
+        then <strong>Download ZIP</strong> in the dropdown.</li>
+      <li><strong>Unzip it</strong> on the Jetson — this folder (containing
+        <code>app.py</code>, <code>install.sh</code>, etc.) is the app
+        code <code>install.sh</code> expects.</li>
+    </ol>
+    <p>
+      <code>install.sh</code> (next section) also supports pointing
+      <span class="env-var-name">REBOT_HAND_TELEOP_SRC</span> at a git URL
+      or a local path (e.g. a mounted USB drive) if you'd rather clone or
+      copy it instead — useful if you want a clean <code>git pull</code>
+      update path later. For a one-off setup, downloading the zip above is
+      the simplest option and needs nothing but a browser.
+    </p>
+  </section>
+
+    <section id="tech-install" class="step on-tech">
+    <span class="step-no">6</span>
+    <h3>Running install.sh</h3>
+    <p>
+      <code>install.sh</code>, in the repo root, is the whole software
+      setup in one script: conda + the <code>handteleop</code>
+      environment, the vendored control library, the app code itself,
+      the CAN adapter's auto-naming, and a one-click desktop launcher.
+      It's idempotent — safe to re-run any time, it only fills in
+      whatever's still missing.
+    </p>
+    <p>
+      There's deliberately no <code>.exe</code> here: this is a Linux/
+      Jetson (ARM64) box, not Windows, so a Windows installer wouldn't
+      run on it at all. A double-click desktop icon (which
+      <code>install.sh</code> creates for you) is this platform's actual
+      equivalent — see the end of this section.
+    </p>
+    <div class="console">
+      <div class="console-bar"><span>technician@jetson</span><span>bash</span></div>
+      <pre><span class="c"># Go into the folder you downloaded and unzipped (Section 5):</span>
+cd ~/Downloads/thor-rebot-arm-demo-main
+
+<span class="c"># Point install.sh at this folder as the app code source:</span>
+<span class="accent">export</span> REBOT_HAND_TELEOP_SRC="$(pwd)"
+
+<span class="c"># Run the installer:</span>
+./install.sh</pre>
+    </div>
+    <div class="callout note">
+      <span class="kicker">Using git instead</span>
+      <p>
+        If you'd rather clone over git (e.g. a private remote you've set
+        up), <span class="env-var-name">REBOT_HAND_TELEOP_SRC</span> also
+        accepts a git URL — but confirm outbound SSH (port 22) isn't
+        blocked on this network first. Some store networks block it while
+        still allowing the HTTPS zip download in Section 5; a blocked
+        clone fails with <code>ssh: connect to host github.com port 22:
+        Connection refused</code>. The local-path method above has no
+        such dependency.
+      </p>
+    </div>
+    <h4>What it does, in order</h4>
+    <ol class="steps">
+      <li><strong>Checks the platform</strong> — warns (doesn't block) if
+        it's not Ubuntu/aarch64.</li>
+      <li><strong>Installs Miniforge</strong> if <code>conda</code> isn't
+        already on the machine.</li>
+      <li><strong>Creates the <code>handteleop</code> conda env</strong> —
+        Python 3.12 + conda-forge Pinocchio, then pip-installs
+        <code>mediapipe</code>, <code>opencv-contrib-python</code>,
+        <code>motorbridge</code>, <code>pyyaml</code>,
+        <code>matplotlib</code>, <code>meshcat</code>. Deliberately
+        <em>not</em> the ROS2/rclpy/MoveIt stack — unnecessary for this
+        app (see <a href="#tech-overview">Section 1</a>).</li>
+      <li><strong>Clones the vendored control library</strong> —
+        <code>rebotarm_ros2</code> and, inside it,
+        <code>third_party/reBotArm_control_py</code> — without building
+        the ROS2 workspace.</li>
+      <li><strong>Configures the control library for this arm</strong> &mdash;
+        a fresh clone isn't set up for the B601-RS. The script sets
+        <code>hardware_yaml: rebotarm_rs.yaml</code> in
+        <code>config/rebotarm.yaml</code> (upstream defaults to the
+        serial/Damiao <code>rebotarm_dm.yaml</code>) and
+        <code>channel: can_arm</code> in <code>config/rebotarm_rs.yaml</code>
+        (upstream defaults to <code>can0</code>). Both are verified after
+        editing; if upstream ever changes the file layout, the script stops
+        with an error naming the file to fix rather than failing later at
+        ENABLE.</li>
+      <li><strong>Gets the app code</strong> onto the machine, per
+        <a href="#tech-source">Section 5</a>'s
+        <span class="env-var-name">REBOT_HAND_TELEOP_SRC</span>.</li>
+      <li><strong>Installs the CAN auto-naming</strong> (needs
+        <code>sudo</code>) — a udev rule pins the adapter to
+        <code>can_arm</code> by USB vendor/product ID regardless of
+        enumeration order, and a systemd-networkd file brings it up at
+        1,000,000 bps on every boot/replug. Skip with
+        <span class="env-var-name">SKIP_CAN_SETUP=1</span> only on a
+        non-systemd-networkd host. It does <em>not</em> install the PCAN
+        kernel driver &mdash; that's <a href="#tech-pcan">Section 7</a>.</li>
+      <li><strong>Writes <code>run_hand_teleop.sh</code></strong> and a
+        <strong>desktop icon</strong> ("reBot Arm Teleop") that activates
+        the env and launches the app — this is the icon store staff
+        double-click in <a href="#store-start">Part One</a>.</li>
+    </ol>
+    <div class="callout note">
+      <span class="kicker">Make <code>conda activate</code> work in a terminal</span>
+      <p>
+        <code>install.sh</code> deliberately doesn't edit your shell startup
+        files, so right after a fresh install a plain terminal answers
+        <code>conda activate</code> (and <code>motorbridge-cli</code>) with
+        <code>command not found</code>. The desktop launcher works
+        regardless. To use the env from a terminal &mdash; which every
+        verification step from here on does &mdash; run this once, then
+        close and reopen the terminal:
+      </p>
+      <div class="console">
+        <div class="console-bar"><span>technician@jetson</span><span>bash</span></div>
+        <pre>~/miniforge3/bin/conda init bash</pre>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table class="ref">
+        <thead><tr><th>Variable</th><th>Default</th><th>Purpose</th></tr></thead>
+        <tbody>
+          <tr><td class="mono">REBOT_HAND_TELEOP_SRC</td><td class="mono">—</td><td>Required on a fresh machine — see Section 5.</td></tr>
+          <tr><td class="mono">REBOT_HAND_TELEOP_DIR</td><td class="mono">~/rebot_hand_teleop</td><td>Where the app ends up.</td></tr>
+          <tr><td class="mono">REBOTARM_ROS2_DIR</td><td class="mono">~/rebotarm_ros2</td><td>Where the vendored control library checkout goes.</td></tr>
+          <tr><td class="mono">MINIFORGE_DIR</td><td class="mono">~/miniforge3</td><td>Where conda gets installed, if missing.</td></tr>
+          <tr><td class="mono">SKIP_CAN_SETUP</td><td class="mono">0</td><td>Set to <code>1</code> to skip the udev/systemd steps.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout note">
+      <span class="kicker">Why the control library path changed</span>
+      <p>
+        <code>robot_control.py</code> used to hard-code
+        <code>/home/andy/rebotarm_ros2/...</code> — it now defaults to
+        <code>~/rebotarm_ros2/...</code> (your actual home directory,
+        whoever you are), overridable via
+        <span class="env-var-name">REBOTARM_CONTROL_PY_PATH</span> if you
+        keep it somewhere else entirely. This is what makes
+        <code>install.sh</code> usable on a machine that isn't literally
+        named "andy."
+      </p>
+    </div>
+  </section>
+
+    <section id="tech-pcan" class="step on-tech">
+    <span class="step-no">7</span>
+    <h3>CAN adapter setup (PCAN driver + can_arm)</h3>
+    <p>
+      <code>install.sh</code> wrote the udev rule and systemd-networkd file
+      that rename the adapter to <code>can_arm</code> and bring it up at
+      1,000,000&nbsp;bps &mdash; but those can only act on an interface
+      that already exists. On a freshly flashed Thor there is no driver
+      creating that interface yet; this section builds it, then confirms
+      the whole chain from adapter to control-library config. It was verified on JetPack&nbsp;7 / kernel
+      <code>6.8.12-1021-tegra</code> with PEAK driver&nbsp;9.3.1.
+    </p>
+    <p>
+      Background reference:
+      <a href="https://wiki.seeedstudio.com/rebot_b601_rs_getting_started/" target="_blank" rel="noopener">Seeed Studio &mdash; reBot Arm B601-RS Quick Start</a>.
+      Where this guide and Seeed's differ, follow this guide; the
+      differences below are deliberate fixes for the Thor.
+    </p>
+
+    <div class="callout note">
+      <span class="kicker">Pasting commands</span>
+      <p>
+        Run the commands below one block at a time. If the terminal echoes
+        something like <code>^[[200~sudo apt update</code> and replies
+        <code>command not found</code>, the paste was mangled. Retype the
+        command, or paste with <strong>Ctrl+Shift+V</strong>. Also watch for
+        stray characters at the end of a line (a trailing <code>~</code>
+        on a package name was enough to break a real install).
+      </p>
+    </div>
+
+    <ol class="steps">
+      <li><strong>Download the PEAK Linux driver</strong> from
+        <a href="https://www.peak-system.com/fileadmin/media/linux/index.php" target="_blank" rel="noopener">PEAK-System's Linux driver page</a>
+        and save the <code>peak-linux-driver-X.Y.Z.tar.gz</code> file to
+        <code>~/Downloads</code>. Any current 9.x release works; the
+        commands below use 9.3.1, so substitute your version number if it
+        differs.</li>
+
+      <li><strong>Remove <code>brltty</code>.</strong> This braille-display
+        service can claim the adapter's USB interface before the CAN
+        driver does. If it reports <code>Package 'brltty' is not
+        installed</code>, that's fine &mdash; move on.
+        <div class="console">
+          <div class="console-bar"><span>technician@jetson</span><span>bash</span></div>
+          <pre>sudo apt remove -y brltty</pre>
+        </div>
+      </li>
+
+      <li><strong>Install the build tools.</strong> Note there is no
+        <code>nvidia-l4t-kernel-headers</code> package in this list: it
+        doesn't exist in the Thor's JetPack&nbsp;7 repos, and because apt
+        aborts the <em>entire</em> command when any one package can't be
+        found, including it means nothing gets installed &mdash; including
+        <code>g++</code>, which then breaks the build in step&nbsp;4. The
+        Thor's kernel headers already ship with the OS; the
+        <code>ls</code> confirms it.
+        <div class="console">
+          <div class="console-bar"><span>technician@jetson</span><span>bash</span></div>
+          <pre>sudo apt update
+sudo apt install -y build-essential g++ libpopt-dev can-utils ethtool
+
+<span class="c"># must show a symlink into /usr/src/linux-headers-..., not "No such file":</span>
+ls -l /lib/modules/$(uname -r)/build
+
+<span class="c"># must print a version, not "command not found":</span>
+g++ --version</pre>
+        </div>
+      </li>
+
+      <li><strong>Build the driver in netdev mode.</strong> Netdev mode
+        registers the adapter as a standard Linux SocketCAN interface,
+        which is what <code>motorbridge</code> and this app use. Plain
+        <code>make</code> builds the older chardev mode instead, which they
+        can't use.
+        <div class="console">
+          <div class="console-bar"><span>technician@jetson</span><span>bash</span></div>
+          <pre>cd ~/Downloads
+tar -xzf peak-linux-driver-9.3.1.tar.gz
+cd peak-linux-driver-9.3.1
+make clean
+make netdev</pre>
+        </div>
+        A <code>warning: the compiler differs from the one used to build
+        the kernel</code> (13.2 vs. 13.3) is harmless. The build must
+        finish without any <code>Error</code> lines. If it stops at
+        <code>transmitest</code> with <code>g++: No such file or
+        directory</code>, step&nbsp;3 didn't actually install anything
+        &mdash; redo it, then rerun <code>make netdev</code>.</li>
+
+      <li><strong>Install the driver and load it at every boot.</strong>
+        <code>make install</code> also runs <code>depmod</code> and
+        blacklists the kernel's built-in <code>peak_usb</code> driver
+        (<code>/etc/modprobe.d/blacklist-peak.conf</code>) so the two don't
+        fight over the adapter.
+        <div class="console">
+          <div class="console-bar"><span>technician@jetson</span><span>bash</span></div>
+          <pre>sudo make install
+echo pcan | sudo tee /etc/modules-load.d/pcan.conf
+sudo modprobe pcan
+lsmod | grep pcan          <span class="c"># expect a "pcan" line</span></pre>
+        </div>
+        <code>make install</code> must end cleanly too. A string of
+        <code>cp: cannot stat 'transmitest'</code> (and similar) errors
+        means step&nbsp;4 didn't finish &mdash; go back and fix that first.</li>
+
+      <li><strong>Unplug and replug the adapter's USB cable</strong>
+        (switch on <strong>120R</strong>, see
+        <a href="#tech-hardware">Section 3</a>). The replug is what makes
+        udev apply <code>install.sh</code>'s rename rule. Then confirm the
+        adapter is running in CAN mode:
+        <div class="console">
+          <div class="console-bar"><span>technician@jetson</span><span>bash</span></div>
+          <pre>lsusb | grep -i '0c72\|0483:df11'
+<span class="c"># good: ID 0c72:000c ... PEAK System PCAN-USB (or XCAN-USB)</span>
+<span class="c"># bad:  ID 0483:df11 ... STM Device in DFU Mode  -&gt; see callout below</span></pre>
+        </div>
+      </li>
+
+      <li><strong>Confirm <code>can_arm</code> exists, is the USB adapter,
+        and is up at the right bitrate.</strong>
+        <div class="console">
+          <div class="console-bar"><span>technician@jetson</span><span>bash</span></div>
+          <pre>ip -details link show can_arm
+<span class="c"># check for all three:</span>
+<span class="c">#   state UP  (ERROR-ACTIVE is normal)</span>
+<span class="c">#   bitrate 1000000</span>
+<span class="c">#   parentbus usb   (mttcan here means the Thor's onboard, unwired controller)</span>
+
+networkctl status can_arm   <span class="c"># should say "configured"</span></pre>
+        </div>
+        If <code>can_arm</code> doesn't exist but a <code>can0</code>/
+        <code>can2</code>/etc. with <code>parentbus usb</code> does, the
+        rename rule didn't fire. Make sure <code>install.sh</code>'s CAN
+        step ran (it wasn't skipped with
+        <span class="env-var-name">SKIP_CAN_SETUP=1</span>), then reload and
+        replug:
+        <div class="console">
+          <div class="console-bar"><span>technician@jetson</span><span>bash</span></div>
+          <pre>ls /etc/udev/rules.d/71-can-arm.rules /etc/systemd/network/70-can-arm.network
+sudo udevadm control --reload-rules
+sudo systemctl restart systemd-networkd
+<span class="c"># now unplug/replug the adapter again and repeat this step</span></pre>
+        </div>
+        If <code>can_arm</code> exists but is <code>DOWN</code> or at the
+        wrong bitrate, check <code>journalctl -u systemd-networkd</code>
+        for errors parsing <code>70-can-arm.network</code>.</li>
+
+      <li><strong>Confirm the control library is set up for this
+        arm.</strong> <code>install.sh</code> made both of these edits
+        (<a href="#tech-install">Section 6</a>); this just checks they're
+        in place:
+        <div class="console">
+          <div class="console-bar"><span>technician@jetson</span><span>bash</span></div>
+          <pre>cd ~/rebotarm_ros2/third_party/reBotArm_control_py
+grep -n '^ *hardware_yaml:' config/rebotarm.yaml   <span class="c"># expect: rebotarm_rs.yaml</span>
+grep -n '^ *channel:' config/rebotarm_rs.yaml      <span class="c"># expect: channel: can_arm</span></pre>
+        </div>
+        If either is wrong (e.g. on a machine set up with an older
+        <code>install.sh</code>), re-run <code>install.sh</code> &mdash; it's
+        safe to repeat &mdash; or fix them by hand:
+        <div class="console">
+          <div class="console-bar"><span>technician@jetson</span><span>bash</span></div>
+          <pre>sed -i -E '/^[[:space:]]*hardware_yaml:/s/rebotarm_dm\.yaml/rebotarm_rs.yaml/' config/rebotarm.yaml
+sed -i -E 's/^([[:space:]]*channel:[[:space:]]*).*/\1can_arm/' config/rebotarm_rs.yaml</pre>
+        </div>
+      </li>
+    </ol>
+
+    <div class="callout warning">
+      <span class="kicker">Adapter shows up as DFU / STM32 bootloader</span>
+      <p>
+        If <code>lsusb</code> shows <code>0483:df11 STM Device in DFU
+        Mode</code> instead of <code>0c72:000c</code>, the adapter's 3-way
+        switch is on <strong>BOOT</strong>. Move it to
+        <strong>120R</strong> and replug the USB cable. If it still comes
+        up in DFU mode, its firmware needs reflashing &mdash; Seeed's guide
+        (linked above) has a firmware recovery procedure.
+      </p>
+    </div>
+
+    <div class="callout warning">
+      <span class="kicker">After any kernel update, rebuild the driver</span>
+      <p>
+        The driver is built for one exact kernel version and installed
+        under <code>/lib/modules/$(uname -r)/misc/</code>. If
+        <code>apt upgrade</code> installs a new kernel, the next boot has
+        no <code>pcan</code> module, so no <code>can_arm</code>, so no arm.
+        After any kernel update, rerun steps 4&ndash;5 from the driver
+        folder (<code>make clean &amp;&amp; make netdev &amp;&amp; sudo make
+        install</code>) and reboot. On kiosk units, consider holding the
+        kernel packages so this can't happen unattended.
+      </p>
+    </div>
+
+    <div class="callout note">
+      <span class="kicker"><code>modprobe pcan</code> is rejected</span>
+      <p>
+        <code>Key was rejected by service</code> or <code>Operation not
+        permitted</code> from <code>modprobe</code> means Secure Boot is
+        refusing the unsigned module. Either disable Secure Boot in the
+        Thor's UEFI setup, or sign <code>pcan.ko</code> with a key enrolled
+        via MOK. <code>sudo dmesg | tail -30</code> shows the exact reason.
+      </p>
+    </div>
+
+    <p>
+      With <code>can_arm</code> up and the config pointed at it, continue to
+      <a href="#tech-can">Section 8</a> to confirm the motors answer.
+    </p>
+  </section>
+
+<section id="tech-can" class="step on-tech">
+    <span class="step-no">8</span>
+    <h3>Verifying CAN comms</h3>
+    <p>
+      After <code>install.sh</code> finishes (and after replugging the
+      adapter, if the CAN step ran for the first time), confirm all 7
+      motors (6 joints + gripper) respond:
+    </p>
+    <div class="console">
+      <div class="console-bar"><span>technician@jetson</span><span>bash</span></div>
+      <pre>conda activate handteleop
+motorbridge-cli scan --vendor robstride --transport socketcan \
+  --channel can_arm --start-id 1 --end-id 8
+<span class="c"># expect: scan done: 7 motor(s) found</span></pre>
+    </div>
+    <p>If that comes back with 0 motors, work through, in order:</p>
+    <ol class="steps">
+      <li><strong>Adapter switch.</strong> The 3-way switch on the
+        adapter should be on <strong>120R</strong> (termination) — see
+        <a href="#tech-hardware">Section 3</a>. If it's on
+        <strong>BOOT</strong>, the adapter boots into its firmware
+        bootloader instead of running as a CAN device at all; check
+        <code>lsusb</code> for a PEAK device vs. an STM32 DFU device.</li>
+      <li><strong>Wrong interface.</strong> Confirm <code>can_arm</code>
+        is really the USB adapter, not the Jetson's onboard (unwired)
+        controller: <code>ip -details link show can_arm</code> should
+        show a USB <code>parentdev</code>, not <code>mttcan</code>.</li>
+      <li><strong>Bitrate.</strong> Should read 1,000,000 — confirm with
+        <code>ip -details link show can_arm</code>.</li>
+      <li><strong>Raw traffic test.</strong> Takes the app and
+        <code>motorbridge</code> out of the picture entirely. In one
+        terminal run <code>candump can_arm</code>; in another,
+        <code>cansend can_arm 123#DEADBEEF</code>. You should at least see
+        your own frame echoed. Nothing at all points at the driver,
+        interface, or adapter rather than the motors.</li>
+    </ol>
+    <div class="callout warning">
+      <span class="kicker">Scan works, app doesn't</span>
+      <p>
+        If <code>motorbridge-cli scan</code> finds all 7 motors but
+        <code>app.py</code> fails with <code>clear_error failed: control
+        ack timeout</code> followed by a flood of <code>socketcan write
+        failed: No buffer space available (os error 105)</code>, the
+        control library is still pointed at the wrong interface: the
+        <code>channel:</code> line in <code>rebotarm_rs.yaml</code> must
+        read <code>can_arm</code>.
+      </p>
+      <p>
+        If ENABLE instead fails with <code>new_dm_serial failed: open
+        serial port /dev/ttyACM0 failed: No such file or directory</code>,
+        the library is loading the <em>Damiao/serial</em> arm config, not
+        the RobStride/CAN one: <code>hardware_yaml</code> in
+        <code>config/rebotarm.yaml</code> must point at
+        <code>rebotarm_rs.yaml</code>. Nothing reaches the motors in either
+        case. Both are checked in step 8 of
+        <a href="#tech-pcan">Section 7</a>.
+      </p>
+    </div>
+    <p>
+      The full diagnostic writeup — including a case history of all
+      three of the above happening back-to-back on the same machine — is
+      in <a href="../CAN_SETUP.md">CAN_SETUP.md</a>. Read that before
+      assuming it's a hardware failure.
+    </p>
+  </section>
+
+  <section id="tech-firstrun" class="step on-tech">
+    <span class="step-no">9</span>
+    <h3>First-run checklist</h3>
+    <ul class="checklist">
+      <li>Launch the app, press <strong>ENABLE</strong>, confirm the arm
+        reaches its ready pose cleanly with no grinding or stalling.</li>
+      <li>Engage tracking (hold a hand in the on-screen circle for 3s)
+        and drive through the full range slowly, watching for anything
+        that looks like it's fighting a joint limit.</li>
+      <li>Calibrate the gripper's open/closed range by hand — see
+        <code>reBotArm_control_py/example/7_arm_ik_control.py</code>'s
+        <code>g &lt;pos&gt;</code> command — before trusting the app's
+        default gripper range near real objects.</li>
+      <li>Every <code>BOX_*</code> workspace range and the rapid-motion
+        threshold in <code>mapping.py</code> are placeholders — tighten
+        them via the on-screen box editor / settings panel (or edit
+        <code>mapping.py</code> directly) for this specific install
+        before it runs unsupervised near people or product.</li>
+      <li>If any axis moves opposite to what you expect, flip the
+        matching <code>INVERT_*</code> flag live in the settings panel
+        rather than fighting the math.</li>
+      <li>Save a preset (floppy-disk icon) once the box/inversions are
+        tuned, so the next DISABLE/ENABLE cycle — or a future
+        <code>install.sh</code> re-run — doesn't lose the tuning.</li>
+    </ul>
+  </section>
+
+  <section id="tech-known" class="step on-tech">
+    <span class="step-no">10</span>
+    <h3>Known issues</h3>
+    <div class="callout warning">
+      <span class="kicker">Joints 3/4 not re-enabling after E-STOP</span>
+      <p>
+        The most heavily gravity-loaded joints have been observed to
+        ignore a normal ENABLE after an E-STOP — the signature of a
+        latched firmware fault. <code>RobotHandle.enable()</code> now
+        calls <code>clear_errors()</code> before every enable attempt,
+        which should recover this without a power cycle. If it still
+        happens, that's a different fault worth escalating, not expected
+        behavior.
+      </p>
+    </div>
+  </section>
+
+  <section id="tech-update" class="step on-tech">
+    <span class="step-no">11</span>
+    <h3>Updating a deployed machine</h3>
+    <div class="console">
+      <div class="console-bar"><span>technician@jetson</span><span>bash</span></div>
+      <pre>cd ~/rebot_hand_teleop
+git pull
+./install.sh   <span class="c"># idempotent - only fills in what's missing/changed</span></pre>
+    </div>
+    <p>
+      If you only changed app code (no new dependency), a plain
+      <code>git pull</code> is enough — the desktop launcher always runs
+      whatever's currently on disk, no rebuild step.
+    </p>
+  </section>
+
+  <section id="tech-reference" class="step on-tech">
+    <span class="step-no">12</span>
+    <h3>Reference</h3>
+    <h4>Repo layout</h4>
+    <div class="table-wrap">
+      <table class="ref">
+        <thead><tr><th>File</th><th>Purpose</th></tr></thead>
+        <tbody>
+          <tr><td class="mono">app.py</td><td>Main GUI: camera feed, buttons, engage gate, control loop</td></tr>
+          <tr><td class="mono">hand_tracking.py</td><td>MediaPipe HandLandmarker wrapper + skeleton/guide drawing</td></tr>
+          <tr><td class="mono">mapping.py</td><td>Hand landmarks → box-relative Cartesian/joint targets, smoothing, engage-gate tuning</td></tr>
+          <tr><td class="mono">robot_control.py</td><td>Wraps <code>reBotArm_control_py</code>: enable/disable/e-stop/zero, Cartesian IK + joint overrides</td></tr>
+          <tr><td class="mono">settings_panel.py / box_editor.py / presets.py</td><td>The three on-screen overlay panels</td></tr>
+          <tr><td class="mono">install.sh</td><td>One-shot machine setup — see Section 6</td></tr>
+          <tr><td class="mono">CAN_SETUP.md</td><td>Deep CAN troubleshooting reference</td></tr>
+          <tr><td class="mono">models/hand_landmarker.task</td><td>MediaPipe model bundle (committed to the repo, no separate download)</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <h4>Key locations on a running machine</h4>
+    <div class="table-wrap">
+      <table class="ref">
+        <tbody>
+          <tr><td class="mono">/etc/udev/rules.d/71-can-arm.rules</td><td>Pins the adapter to <code>can_arm</code></td></tr>
+          <tr><td class="mono">/etc/systemd/network/70-can-arm.network</td><td>Brings <code>can_arm</code> up at 1,000,000 bps on boot/replug</td></tr>
+          <tr><td class="mono">/lib/modules/$(uname -r)/misc/pcan.ko</td><td>PEAK driver (netdev build) &mdash; rebuild after any kernel update</td></tr>
+          <tr><td class="mono">/etc/modules-load.d/pcan.conf</td><td>Loads <code>pcan</code> at boot</td></tr>
+          <tr><td class="mono">/etc/modprobe.d/blacklist-peak.conf</td><td>Blacklists the mainline <code>peak_usb</code> driver (written by the PEAK installer)</td></tr>
+          <tr><td class="mono">~/rebotarm_ros2/third_party/reBotArm_control_py/config/rebotarm.yaml</td><td><code>hardware_yaml: rebotarm_rs.yaml</code> &mdash; selects the RS/CAN arm config (set by <code>install.sh</code>)</td></tr>
+          <tr><td class="mono">~/rebotarm_ros2/third_party/reBotArm_control_py/config/rebotarm_rs.yaml</td><td><code>channel: can_arm</code> &mdash; which interface the app talks to (set by <code>install.sh</code>)</td></tr>
+          <tr><td class="mono">~/rebot_hand_teleop/presets.json</td><td>Saved box/inversion presets (gitignored, per-machine)</td></tr>
+          <tr><td class="mono">~/.local/share/applications/rebot-arm-teleop.desktop</td><td>Desktop launcher entry</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Full control-scheme documentation (what each hand motion maps to,
+      easter-egg gestures, etc.) lives in the repo's own
+      <a href="../README.md">README.md</a>.
+    </p>
+  </section>
+  </div>
+
+  <div class="end-cap">
+    <p>
+      Sources: <a href="https://wiki.seeedstudio.com/rebot_b601_rs_getting_started/" target="_blank" rel="noopener">Seeed Studio — reBot Arm B601-RS Quick Start</a> ·
+      <a href="https://github.com/Seeed-Projects/reBotArmController_ROS2" target="_blank" rel="noopener">reBotArmController_ROS2</a> ·
+      <a href="https://github.com/vectorBH6/reBotArm_control_py" target="_blank" rel="noopener">reBotArm_control_py</a> ·
+      this repo's own <a href="../README.md">README.md</a> and <a href="../CAN_SETUP.md">CAN_SETUP.md</a>.
+    </p>
+  </div>
+
+</div>

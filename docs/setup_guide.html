@@ -421,7 +421,7 @@
     <div class="spec-strip">
       <div><div class="k">Arm</div><div class="v">reBot Arm B601-RS</div></div>
       <div><div class="k">Actuation</div><div class="v">RobStride motors · CAN bus</div></div>
-      <div><div class="k">Host</div><div class="v">NVIDIA Jetson · Ubuntu 24.04 (aarch64)</div></div>
+      <div><div class="k">Host</div><div class="v">NVIDIA Jetson AGX Thor · Ubuntu 24.04 (aarch64)</div></div>
       <div><div class="k">Input</div><div class="v">Single webcam, one hand</div></div>
       <div><div class="k">Power</div><div class="v">48 V · 12.5 A · XT30</div></div>
     </div>
@@ -691,17 +691,20 @@
     </p>
     <div class="in-track-toc">
       <a href="#tech-overview"><span class="n">1.</span>What you're building</a>
-      <a href="#tech-hardware"><span class="n">2.</span>Hardware checklist</a>
-      <a href="#tech-assembly"><span class="n">3.</span>Physical setup &amp; power</a>
-      <a href="#tech-source"><span class="n">4.</span>Getting the app code onto a machine</a>
-      <a href="#tech-install"><span class="n">5.</span>Running install.sh</a>
-      <a href="#tech-can"><span class="n">6.</span>Verifying CAN comms</a>
-      <a href="#tech-firstrun"><span class="n">7.</span>First-run checklist</a>
-      <a href="#tech-known"><span class="n">8.</span>Known issues</a>
-      <a href="#tech-update"><span class="n">9.</span>Updating a deployed machine</a>
-      <a href="#tech-reference"><span class="n">10.</span>Reference</a>
+      <a href="#tech-flash"><span class="n">2.</span>Flashing the Jetson AGX Thor</a>
+      <a href="#tech-hardware"><span class="n">3.</span>Hardware checklist</a>
+      <a href="#tech-assembly"><span class="n">4.</span>Physical setup &amp; power</a>
+      <a href="#tech-source"><span class="n">5.</span>Getting the app code onto a machine</a>
+      <a href="#tech-install"><span class="n">6.</span>Running install.sh</a>
+      <a href="#tech-pcan"><span class="n">7.</span>CAN adapter setup (PCAN driver + can_arm)</a>
+      <a href="#tech-can"><span class="n">8.</span>Verifying CAN comms</a>
+      <a href="#tech-firstrun"><span class="n">9.</span>First-run checklist</a>
+      <a href="#tech-known"><span class="n">10.</span>Known issues</a>
+      <a href="#tech-update"><span class="n">11.</span>Updating a deployed machine</a>
+      <a href="#tech-reference"><span class="n">12.</span>Reference</a>
     </div>
   </section>
+
 
   <section id="tech-overview" class="step on-tech">
     <span class="step-no">1</span>
@@ -760,16 +763,101 @@
       <code>reBotArm_control_py</code> directly by filesystem path (its
       own <code>pyproject.toml</code> caps Python below what this app's
       conda env uses, so it can't be pip-installed normally) — see
-      <a href="#tech-source">Section 4</a>.
+      <a href="#tech-source">Section 5</a>.
     </p>
   </section>
 
-  <section id="tech-hardware" class="step on-tech">
+    <section id="tech-flash" class="step on-tech">
     <span class="step-no">2</span>
+    <h3>Flashing the Jetson AGX Thor</h3>
+    <p>
+      Skip this whole section if the Thor arrived with Ubuntu already on
+      it (e.g. it's a machine being recovered/re-imaged, not a bare
+      board). Everything from <a href="#tech-hardware">Section 3</a>
+      onward assumes the board is already running <strong>Ubuntu 24.04
+      (aarch64)</strong> from its internal NVMe — AGX Thor has no eMMC, SD,
+      or default USB boot, so this is the only supported target.
+    </p>
+    <h4>Jetson ISO install (no Ubuntu host needed)</h4>
+    <p>
+      Works from a Windows, macOS, or Linux laptop — that
+      machine is only used to download the image and write a USB drive,
+      it never needs to run Ubuntu itself.
+    </p>
+    <ol class="steps">
+      <li><strong>Download the Jetson ISO</strong> for the current
+        JetPack release (JetPack 7.x / Jetson Linux, Ubuntu 24.04-based)
+        matching AGX Thor from NVIDIA's JetPack downloads page.</li>
+      <li><strong>Write it to a USB drive</strong> (16&nbsp;GB or larger)
+        with <a href="https://etcher.balena.io/" target="_blank" rel="noopener">Balena Etcher</a>
+        or an equivalent image-writing tool. Wait for write + verify to
+        finish before removing the drive.</li>
+      <li><strong>Boot the Thor from the USB drive</strong> and follow
+        the on-screen installer.</li>
+      <li><strong>Accept the QSPI firmware capsule update</strong> if/when
+        prompted — don't skip it, and don't cut power mid-update.</li>
+      <li><strong>Target the onboard NVMe</strong> when asked where to
+        install — it's the only supported storage target on this board.</li>
+      <li><strong>Remove the USB drive</strong> when the installer says
+        to, then let the board boot into Ubuntu's first-boot setup
+        (create the local user/password).</li>
+    </ol>
+
+    <div class="callout danger">
+      <span class="kicker">Critical &mdash; device name and password</span>
+      <p>
+        When the first-boot setup asks for a device/computer name and a
+        password, use <strong>exactly</strong> these values &mdash; every
+        other step in this guide, <code>install.sh</code>, and remote
+        support access assume this machine identifies itself this way:
+      </p>
+      <ul class="checklist">
+        <li>Device name: <code>microcenter</code></li>
+        <li>Password: <code>M1cr0C3nt3r</code></li>
+      </ul>
+    </div>
+
+    <div class="callout note">
+      <span class="kicker">Connect to Wi-Fi</span>
+      <p>
+        Once you reach the desktop, click the sound/power icon in the
+        top-right of the screen and connect to the store's Wi-Fi, if you
+        didn't already set it up during the Ubuntu install.
+      </p>
+    </div>
+
+    <div class="callout note">
+      <span class="kicker">Verify the install</span>
+      <div class="console">
+        <div class="console-bar"><span>technician@jetson</span><span>bash</span></div>
+        <pre>cat /etc/nv_tegra_release   <span class="c"># Jetson Linux / L4T version actually installed</span>
+uname -a                    <span class="c"># confirm aarch64 kernel</span>
+lsb_release -a               <span class="c"># confirm Ubuntu 24.04 base</span>
+df -h                        <span class="c"># confirm NVMe is the root filesystem</span>
+systemctl is-active systemd-networkd   <span class="c"># needed later for CAN auto-naming, Sections 6–7</span></pre>
+      </div>
+      <p>
+        If a different JetPack release put a different base Ubuntu
+        version on the board, the rest of this guide and
+        <code>install.sh</code> may still mostly work (the platform
+        check only warns, it doesn't block) — but the CAN auto-naming
+        step specifically assumes <code>systemd-networkd</code> is
+        active, so confirm that regardless.
+      </p>
+    </div>
+    <p class="diagram-caption">
+      Full official detail: <a href="https://docs.nvidia.com/jetson/agx-thor-devkit/user-guide/latest/index.html" target="_blank" rel="noopener">Jetson AGX Thor Developer Kit User Guide</a>
+      — check it for the current JetPack version and any installer changes
+      since this was written.
+    </p>
+  </section>
+
+<section id="tech-hardware" class="step on-tech">
+    <span class="step-no">3</span>
     <h3>Hardware checklist</h3>
     <ul class="checklist">
       <li>reBot Arm B601-RS (RobStride motors, CAN variant — <em>not</em> the DM/serial variant)</li>
-      <li>NVIDIA Jetson host running Ubuntu 24.04 (aarch64) with a monitor, keyboard/mouse or SSH access</li>
+      <li>NVIDIA Jetson AGX Thor running Ubuntu 24.04 (aarch64) with a monitor, keyboard/mouse or SSH access — see <a href="#tech-flash">Section 2</a> if it isn't flashed yet</li>
       <li>48 V / 12.5 A MeanWell power supply with XT30 2+2 output, correct wall cord for the region</li>
       <li>PEAK PCAN-USB-compatible adapter (USB vendor:product <code>0c72:000c</code>), 3-way termination switch set to <strong>120R</strong></li>
       <li>A USB webcam (or the Jetson's own camera, if supported)</li>
@@ -777,14 +865,24 @@
   </section>
 
   <section id="tech-assembly" class="step on-tech">
-    <span class="step-no">3</span>
+    <span class="step-no">4</span>
     <h3>Physical setup &amp; power</h3>
-    <p>
-      Full assembly video/photos live on Seeed's own wiki — follow that
-      for mechanical assembly if you're building from an unassembled kit:
-      <a href="https://wiki.seeedstudio.com/rebot_b601_rs_getting_started/" target="_blank" rel="noopener">reBot Arm B601-RS Quick Start (Seeed Studio Wiki)</a>.
-      The specs that matter most for bring-up:
-    </p>
+    <div class="callout danger">
+      <span class="kicker">Assembly instructions</span>
+      <p>
+        Full assembly video/photos live on Seeed's own wiki — follow that
+        for mechanical assembly if you're building from an unassembled kit:
+        <a href="https://wiki.seeedstudio.com/rebot_b601_rs_getting_started/" target="_blank" rel="noopener">reBot Arm B601-RS Quick Start (Seeed Studio Wiki)</a>.
+        <strong>Skip Steps 1&ndash;5 of Seeed's own &ldquo;Software Setup and
+        Calibration Workflow&rdquo; on that page</strong> &mdash; this repo's
+        <code>install.sh</code> (<a href="#tech-install">Section 6</a>)
+        installs the Python side of what those steps cover. The one
+        exception is the PCAN-USB kernel driver, which <code>install.sh</code>
+        does <em>not</em> build &mdash; that's covered in
+        <a href="#tech-pcan">Section 7</a>. The specs that matter most
+        for bring-up:
+      </p>
+    </div>
     <div class="kv-grid">
       <div><div class="k">Voltage</div><div class="v">48 V</div></div>
       <div><div class="k">Current</div><div class="v">12.5 A</div></div>
@@ -809,40 +907,38 @@
       arm's motors are configured for 1,000,000 bps; using 500,000 bps
       produces total silence with no error (neither side can decode the
       other's bit timing), which is easy to mistake for a hardware fault.
-      See <a href="#tech-can">Section 6</a>.
+      See <a href="#tech-can">Section 8</a>.
     </p>
   </section>
 
   <section id="tech-source" class="step on-tech">
-    <span class="step-no">4</span>
+    <span class="step-no">5</span>
     <h3>Getting the app code onto a new machine</h3>
     <p>
-      As of this writing, <code>rebot_hand_teleop</code> has
-      <strong>no git remote configured</strong> — it only exists as a
-      local checkout. Decide one of these before running the installer
-      on a second machine:
+      The app code lives in Micro Center's GitHub org. No git experience
+      needed — download it as a zip:
     </p>
     <ol class="steps">
-      <li><strong>Push it to a private remote (recommended).</strong>
-        Create a private repo on your GitHub org / internal GitLab, add
-        it as <code>origin</code>, push once. Every future machine (and
-        every future update) is then a normal <code>git clone</code> /
-        <code>git pull</code>.</li>
-      <li><strong>Copy it directly.</strong> For a one-off, <code>rsync</code>
-        or copy the folder over SSH, or onto a USB drive, onto the new
-        machine at the target path. Fine for a single store; doesn't give
-        you a clean update path later.</li>
+      <li><strong>Go to the repo</strong>:
+        <a href="https://github.com/MicroCenterDemos/thor-rebot-arm-demo/tree/main" target="_blank" rel="noopener">github.com/MicroCenterDemos/thor-rebot-arm-demo</a>.</li>
+      <li><strong>Click the green <code>&lt;&gt; Code</code> button</strong>,
+        then <strong>Download ZIP</strong> in the dropdown.</li>
+      <li><strong>Unzip it</strong> on the Jetson — this folder (containing
+        <code>app.py</code>, <code>install.sh</code>, etc.) is the app
+        code <code>install.sh</code> expects.</li>
     </ol>
     <p>
-      <code>install.sh</code> (next section) supports both: point
-      <span class="env-var-name">REBOT_HAND_TELEOP_SRC</span> at either a
-      git URL or a local path (e.g. a mounted USB drive), and it will
-      clone or copy accordingly.
+      <code>install.sh</code> (next section) also supports pointing
+      <span class="env-var-name">REBOT_HAND_TELEOP_SRC</span> at a git URL
+      or a local path (e.g. a mounted USB drive) if you'd rather clone or
+      copy it instead — useful if you want a clean <code>git pull</code>
+      update path later. For a one-off setup, downloading the zip above is
+      the simplest option and needs nothing but a browser.
     </p>
   </section>
 
-  <section id="tech-install" class="step on-tech">
-    <span class="step-no">5</span>
+    <section id="tech-install" class="step on-tech">
+    <span class="step-no">6</span>
     <h3>Running install.sh</h3>
     <p>
       <code>install.sh</code>, in the repo root, is the whole software
@@ -861,14 +957,27 @@
     </p>
     <div class="console">
       <div class="console-bar"><span>technician@jetson</span><span>bash</span></div>
-      <pre><span class="c"># first time on a new machine — point at your code source:</span>
-<span class="accent">export</span> REBOT_HAND_TELEOP_SRC=git@github.com:your-org/rebot_hand_teleop.git
-<span class="c"># or: export REBOT_HAND_TELEOP_SRC=/media/usb/rebot_hand_teleop</span>
+      <pre><span class="c"># Go into the folder you downloaded and unzipped (Section 5):</span>
+cd ~/Downloads/thor-rebot-arm-demo-main
 
-<span class="c"># if you don't have a copy of the installer yet, get it from wherever</span>
-<span class="c"># REBOT_HAND_TELEOP_SRC points to, then:</span>
-cd rebot_hand_teleop
+<span class="c"># Point install.sh at this folder as the app code source:</span>
+<span class="accent">export</span> REBOT_HAND_TELEOP_SRC="$(pwd)"
+
+<span class="c"># Run the installer:</span>
 ./install.sh</pre>
+    </div>
+    <div class="callout note">
+      <span class="kicker">Using git instead</span>
+      <p>
+        If you'd rather clone over git (e.g. a private remote you've set
+        up), <span class="env-var-name">REBOT_HAND_TELEOP_SRC</span> also
+        accepts a git URL — but confirm outbound SSH (port 22) isn't
+        blocked on this network first. Some store networks block it while
+        still allowing the HTTPS zip download in Section 5; a blocked
+        clone fails with <code>ssh: connect to host github.com port 22:
+        Connection refused</code>. The local-path method above has no
+        such dependency.
+      </p>
     </div>
     <h4>What it does, in order</h4>
     <ol class="steps">
@@ -888,15 +997,17 @@ cd rebot_hand_teleop
         <code>third_party/reBotArm_control_py</code> — without building
         the ROS2 workspace.</li>
       <li><strong>Gets the app code</strong> onto the machine, per
-        <a href="#tech-source">Section 4</a>'s
+        <a href="#tech-source">Section 5</a>'s
         <span class="env-var-name">REBOT_HAND_TELEOP_SRC</span>.</li>
       <li><strong>Installs the CAN auto-naming</strong> (needs
         <code>sudo</code>) — a udev rule pins the adapter to
         <code>can_arm</code> by USB vendor/product ID regardless of
         enumeration order, and a systemd-networkd file brings it up at
         1,000,000 bps on every boot/replug. Skip with
-        <span class="env-var-name">SKIP_CAN_SETUP=1</span> if the adapter
-        isn't plugged in yet.</li>
+        <span class="env-var-name">SKIP_CAN_SETUP=1</span> only on a
+        non-systemd-networkd host. It does <em>not</em> install the PCAN
+        kernel driver or point the control library at <code>can_arm</code>
+        &mdash; both are in <a href="#tech-pcan">Section 7</a>.</li>
       <li><strong>Writes <code>run_hand_teleop.sh</code></strong> and a
         <strong>desktop icon</strong> ("reBot Arm Teleop") that activates
         the env and launches the app — this is the icon store staff
@@ -906,7 +1017,7 @@ cd rebot_hand_teleop
       <table class="ref">
         <thead><tr><th>Variable</th><th>Default</th><th>Purpose</th></tr></thead>
         <tbody>
-          <tr><td class="mono">REBOT_HAND_TELEOP_SRC</td><td class="mono">—</td><td>Required on a fresh machine — see Section 4.</td></tr>
+          <tr><td class="mono">REBOT_HAND_TELEOP_SRC</td><td class="mono">—</td><td>Required on a fresh machine — see Section 5.</td></tr>
           <tr><td class="mono">REBOT_HAND_TELEOP_DIR</td><td class="mono">~/rebot_hand_teleop</td><td>Where the app ends up.</td></tr>
           <tr><td class="mono">REBOTARM_ROS2_DIR</td><td class="mono">~/rebotarm_ros2</td><td>Where the vendored control library checkout goes.</td></tr>
           <tr><td class="mono">MINIFORGE_DIR</td><td class="mono">~/miniforge3</td><td>Where conda gets installed, if missing.</td></tr>
@@ -929,8 +1040,217 @@ cd rebot_hand_teleop
     </div>
   </section>
 
-  <section id="tech-can" class="step on-tech">
-    <span class="step-no">6</span>
+    <section id="tech-pcan" class="step on-tech">
+    <span class="step-no">7</span>
+    <h3>CAN adapter setup (PCAN driver + can_arm)</h3>
+    <p>
+      <code>install.sh</code> wrote the udev rule and systemd-networkd file
+      that rename the adapter to <code>can_arm</code> and bring it up at
+      1,000,000&nbsp;bps &mdash; but those can only act on an interface
+      that already exists. On a freshly flashed Thor there is no driver
+      creating that interface yet, and the freshly cloned control library
+      doesn't know to use <code>can_arm</code>. This section closes both
+      gaps. It was verified on JetPack&nbsp;7 / kernel
+      <code>6.8.12-1021-tegra</code> with PEAK driver&nbsp;9.3.1.
+    </p>
+    <p>
+      Background reference:
+      <a href="https://wiki.seeedstudio.com/rebot_b601_rs_getting_started/" target="_blank" rel="noopener">Seeed Studio &mdash; reBot Arm B601-RS Quick Start</a>.
+      Where this guide and Seeed's differ, follow this guide; the
+      differences below are deliberate fixes for the Thor.
+    </p>
+
+    <div class="callout note">
+      <span class="kicker">Pasting commands</span>
+      <p>
+        Run the commands below one block at a time. If the terminal echoes
+        something like <code>^[[200~sudo apt update</code> and replies
+        <code>command not found</code>, the paste was mangled. Retype the
+        command, or paste with <strong>Ctrl+Shift+V</strong>. Also watch for
+        stray characters at the end of a line (a trailing <code>~</code>
+        on a package name was enough to break a real install).
+      </p>
+    </div>
+
+    <ol class="steps">
+      <li><strong>Download the PEAK Linux driver</strong> from
+        <a href="https://www.peak-system.com/fileadmin/media/linux/index.php" target="_blank" rel="noopener">PEAK-System's Linux driver page</a>
+        and save the <code>peak-linux-driver-X.Y.Z.tar.gz</code> file to
+        <code>~/Downloads</code>. Any current 9.x release works; the
+        commands below use 9.3.1, so substitute your version number if it
+        differs.</li>
+
+      <li><strong>Remove <code>brltty</code>.</strong> This braille-display
+        service can claim the adapter's USB interface before the CAN
+        driver does. If it reports <code>Package 'brltty' is not
+        installed</code>, that's fine &mdash; move on.
+        <div class="console">
+          <div class="console-bar"><span>technician@jetson</span><span>bash</span></div>
+          <pre>sudo apt remove -y brltty</pre>
+        </div>
+      </li>
+
+      <li><strong>Install the build tools.</strong> Note there is no
+        <code>nvidia-l4t-kernel-headers</code> package in this list: it
+        doesn't exist in the Thor's JetPack&nbsp;7 repos, and because apt
+        aborts the <em>entire</em> command when any one package can't be
+        found, including it means nothing gets installed &mdash; including
+        <code>g++</code>, which then breaks the build in step&nbsp;4. The
+        Thor's kernel headers already ship with the OS; the
+        <code>ls</code> confirms it.
+        <div class="console">
+          <div class="console-bar"><span>technician@jetson</span><span>bash</span></div>
+          <pre>sudo apt update
+sudo apt install -y build-essential g++ libpopt-dev can-utils ethtool
+
+<span class="c"># must show a symlink into /usr/src/linux-headers-..., not "No such file":</span>
+ls -l /lib/modules/$(uname -r)/build
+
+<span class="c"># must print a version, not "command not found":</span>
+g++ --version</pre>
+        </div>
+      </li>
+
+      <li><strong>Build the driver in netdev mode.</strong> Netdev mode
+        registers the adapter as a standard Linux SocketCAN interface,
+        which is what <code>motorbridge</code> and this app use. Plain
+        <code>make</code> builds the older chardev mode instead, which they
+        can't use.
+        <div class="console">
+          <div class="console-bar"><span>technician@jetson</span><span>bash</span></div>
+          <pre>cd ~/Downloads
+tar -xzf peak-linux-driver-9.3.1.tar.gz
+cd peak-linux-driver-9.3.1
+make clean
+make netdev</pre>
+        </div>
+        A <code>warning: the compiler differs from the one used to build
+        the kernel</code> (13.2 vs. 13.3) is harmless. The build must
+        finish without any <code>Error</code> lines. If it stops at
+        <code>transmitest</code> with <code>g++: No such file or
+        directory</code>, step&nbsp;3 didn't actually install anything
+        &mdash; redo it, then rerun <code>make netdev</code>.</li>
+
+      <li><strong>Install the driver and load it at every boot.</strong>
+        <code>make install</code> also runs <code>depmod</code> and
+        blacklists the kernel's built-in <code>peak_usb</code> driver
+        (<code>/etc/modprobe.d/blacklist-peak.conf</code>) so the two don't
+        fight over the adapter.
+        <div class="console">
+          <div class="console-bar"><span>technician@jetson</span><span>bash</span></div>
+          <pre>sudo make install
+echo pcan | sudo tee /etc/modules-load.d/pcan.conf
+sudo modprobe pcan
+lsmod | grep pcan          <span class="c"># expect a "pcan" line</span></pre>
+        </div>
+        <code>make install</code> must end cleanly too. A string of
+        <code>cp: cannot stat 'transmitest'</code> (and similar) errors
+        means step&nbsp;4 didn't finish &mdash; go back and fix that first.</li>
+
+      <li><strong>Unplug and replug the adapter's USB cable</strong>
+        (switch on <strong>120R</strong>, see
+        <a href="#tech-hardware">Section 3</a>). The replug is what makes
+        udev apply <code>install.sh</code>'s rename rule. Then confirm the
+        adapter is running in CAN mode:
+        <div class="console">
+          <div class="console-bar"><span>technician@jetson</span><span>bash</span></div>
+          <pre>lsusb | grep -i '0c72\|0483:df11'
+<span class="c"># good: ID 0c72:000c ... PEAK System PCAN-USB (or XCAN-USB)</span>
+<span class="c"># bad:  ID 0483:df11 ... STM Device in DFU Mode  -&gt; see callout below</span></pre>
+        </div>
+      </li>
+
+      <li><strong>Confirm <code>can_arm</code> exists, is the USB adapter,
+        and is up at the right bitrate.</strong>
+        <div class="console">
+          <div class="console-bar"><span>technician@jetson</span><span>bash</span></div>
+          <pre>ip -details link show can_arm
+<span class="c"># check for all three:</span>
+<span class="c">#   state UP  (ERROR-ACTIVE is normal)</span>
+<span class="c">#   bitrate 1000000</span>
+<span class="c">#   parentbus usb   (mttcan here means the Thor's onboard, unwired controller)</span>
+
+networkctl status can_arm   <span class="c"># should say "configured"</span></pre>
+        </div>
+        If <code>can_arm</code> doesn't exist but a <code>can0</code>/
+        <code>can2</code>/etc. with <code>parentbus usb</code> does, the
+        rename rule didn't fire. Make sure <code>install.sh</code>'s CAN
+        step ran (it wasn't skipped with
+        <span class="env-var-name">SKIP_CAN_SETUP=1</span>), then reload and
+        replug:
+        <div class="console">
+          <div class="console-bar"><span>technician@jetson</span><span>bash</span></div>
+          <pre>ls /etc/udev/rules.d/71-can-arm.rules /etc/systemd/network/70-can-arm.network
+sudo udevadm control --reload-rules
+sudo systemctl restart systemd-networkd
+<span class="c"># now unplug/replug the adapter again and repeat this step</span></pre>
+        </div>
+        If <code>can_arm</code> exists but is <code>DOWN</code> or at the
+        wrong bitrate, check <code>journalctl -u systemd-networkd</code>
+        for errors parsing <code>70-can-arm.network</code>.</li>
+
+      <li><strong>Point the control library at <code>can_arm</code>.</strong>
+        <code>robot_control.py</code> uses whatever <code>channel:</code>
+        is set in the vendored library's own config, and a fresh clone
+        from <code>install.sh</code> does <em>not</em> default to
+        <code>can_arm</code>. Check it, set it, check again:
+        <div class="console">
+          <div class="console-bar"><span>technician@jetson</span><span>bash</span></div>
+          <pre>CFG=~/rebotarm_ros2/third_party/reBotArm_control_py/config/rebotarm_rs.yaml
+grep -n 'channel:' "$CFG"          <span class="c"># expect exactly one line</span>
+sed -i -E 's/^([[:space:]]*channel:[[:space:]]*).*/\1can_arm/' "$CFG"
+grep -n 'channel:' "$CFG"          <span class="c"># should now read: channel: can_arm</span></pre>
+        </div>
+        If the first <code>grep</code> shows more than one
+        <code>channel:</code> line, edit the file by hand instead and change
+        only the CAN interface entry.</li>
+    </ol>
+
+    <div class="callout warning">
+      <span class="kicker">Adapter shows up as DFU / STM32 bootloader</span>
+      <p>
+        If <code>lsusb</code> shows <code>0483:df11 STM Device in DFU
+        Mode</code> instead of <code>0c72:000c</code>, the adapter's 3-way
+        switch is on <strong>BOOT</strong>. Move it to
+        <strong>120R</strong> and replug the USB cable. If it still comes
+        up in DFU mode, its firmware needs reflashing &mdash; Seeed's guide
+        (linked above) has a firmware recovery procedure.
+      </p>
+    </div>
+
+    <div class="callout warning">
+      <span class="kicker">After any kernel update, rebuild the driver</span>
+      <p>
+        The driver is built for one exact kernel version and installed
+        under <code>/lib/modules/$(uname -r)/misc/</code>. If
+        <code>apt upgrade</code> installs a new kernel, the next boot has
+        no <code>pcan</code> module, so no <code>can_arm</code>, so no arm.
+        After any kernel update, rerun steps 4&ndash;5 from the driver
+        folder (<code>make clean &amp;&amp; make netdev &amp;&amp; sudo make
+        install</code>) and reboot. On kiosk units, consider holding the
+        kernel packages so this can't happen unattended.
+      </p>
+    </div>
+
+    <div class="callout note">
+      <span class="kicker"><code>modprobe pcan</code> is rejected</span>
+      <p>
+        <code>Key was rejected by service</code> or <code>Operation not
+        permitted</code> from <code>modprobe</code> means Secure Boot is
+        refusing the unsigned module. Either disable Secure Boot in the
+        Thor's UEFI setup, or sign <code>pcan.ko</code> with a key enrolled
+        via MOK. <code>sudo dmesg | tail -30</code> shows the exact reason.
+      </p>
+    </div>
+
+    <p>
+      With <code>can_arm</code> up and the config pointed at it, continue to
+      <a href="#tech-can">Section 8</a> to confirm the motors answer.
+    </p>
+  </section>
+
+<section id="tech-can" class="step on-tech">
+    <span class="step-no">8</span>
     <h3>Verifying CAN comms</h3>
     <p>
       After <code>install.sh</code> finishes (and after replugging the
@@ -948,7 +1268,7 @@ motorbridge-cli scan --vendor robstride --transport socketcan \
     <ol class="steps">
       <li><strong>Adapter switch.</strong> The 3-way switch on the
         adapter should be on <strong>120R</strong> (termination) — see
-        <a href="#tech-hardware">Section 2</a>. If it's on
+        <a href="#tech-hardware">Section 3</a>. If it's on
         <strong>BOOT</strong>, the adapter boots into its firmware
         bootloader instead of running as a CAN device at all; check
         <code>lsusb</code> for a PEAK device vs. an STM32 DFU device.</li>
@@ -958,7 +1278,26 @@ motorbridge-cli scan --vendor robstride --transport socketcan \
         show a USB <code>parentdev</code>, not <code>mttcan</code>.</li>
       <li><strong>Bitrate.</strong> Should read 1,000,000 — confirm with
         <code>ip -details link show can_arm</code>.</li>
+      <li><strong>Raw traffic test.</strong> Takes the app and
+        <code>motorbridge</code> out of the picture entirely. In one
+        terminal run <code>candump can_arm</code>; in another,
+        <code>cansend can_arm 123#DEADBEEF</code>. You should at least see
+        your own frame echoed. Nothing at all points at the driver,
+        interface, or adapter rather than the motors.</li>
     </ol>
+    <div class="callout warning">
+      <span class="kicker">Scan works, app doesn't</span>
+      <p>
+        If <code>motorbridge-cli scan</code> finds all 7 motors but
+        <code>app.py</code> fails with <code>clear_error failed: control
+        ack timeout</code> followed by a flood of <code>socketcan write
+        failed: No buffer space available (os error 105)</code>, the
+        control library is still pointed at the wrong interface. Re-check
+        step 8 of <a href="#tech-pcan">Section 7</a>: the
+        <code>channel:</code> line in <code>rebotarm_rs.yaml</code> must
+        read <code>can_arm</code>.
+      </p>
+    </div>
     <p>
       The full diagnostic writeup — including a case history of all
       three of the above happening back-to-back on the same machine — is
@@ -968,7 +1307,7 @@ motorbridge-cli scan --vendor robstride --transport socketcan \
   </section>
 
   <section id="tech-firstrun" class="step on-tech">
-    <span class="step-no">7</span>
+    <span class="step-no">9</span>
     <h3>First-run checklist</h3>
     <ul class="checklist">
       <li>Launch the app, press <strong>ENABLE</strong>, confirm the arm
@@ -995,7 +1334,7 @@ motorbridge-cli scan --vendor robstride --transport socketcan \
   </section>
 
   <section id="tech-known" class="step on-tech">
-    <span class="step-no">8</span>
+    <span class="step-no">10</span>
     <h3>Known issues</h3>
     <div class="callout warning">
       <span class="kicker">Joints 3/4 not re-enabling after E-STOP</span>
@@ -1012,7 +1351,7 @@ motorbridge-cli scan --vendor robstride --transport socketcan \
   </section>
 
   <section id="tech-update" class="step on-tech">
-    <span class="step-no">9</span>
+    <span class="step-no">11</span>
     <h3>Updating a deployed machine</h3>
     <div class="console">
       <div class="console-bar"><span>technician@jetson</span><span>bash</span></div>
@@ -1028,7 +1367,7 @@ git pull
   </section>
 
   <section id="tech-reference" class="step on-tech">
-    <span class="step-no">10</span>
+    <span class="step-no">12</span>
     <h3>Reference</h3>
     <h4>Repo layout</h4>
     <div class="table-wrap">
@@ -1040,7 +1379,7 @@ git pull
           <tr><td class="mono">mapping.py</td><td>Hand landmarks → box-relative Cartesian/joint targets, smoothing, engage-gate tuning</td></tr>
           <tr><td class="mono">robot_control.py</td><td>Wraps <code>reBotArm_control_py</code>: enable/disable/e-stop/zero, Cartesian IK + joint overrides</td></tr>
           <tr><td class="mono">settings_panel.py / box_editor.py / presets.py</td><td>The three on-screen overlay panels</td></tr>
-          <tr><td class="mono">install.sh</td><td>One-shot machine setup — see Section 5</td></tr>
+          <tr><td class="mono">install.sh</td><td>One-shot machine setup — see Section 6</td></tr>
           <tr><td class="mono">CAN_SETUP.md</td><td>Deep CAN troubleshooting reference</td></tr>
           <tr><td class="mono">models/hand_landmarker.task</td><td>MediaPipe model bundle (committed to the repo, no separate download)</td></tr>
         </tbody>
@@ -1052,6 +1391,10 @@ git pull
         <tbody>
           <tr><td class="mono">/etc/udev/rules.d/71-can-arm.rules</td><td>Pins the adapter to <code>can_arm</code></td></tr>
           <tr><td class="mono">/etc/systemd/network/70-can-arm.network</td><td>Brings <code>can_arm</code> up at 1,000,000 bps on boot/replug</td></tr>
+          <tr><td class="mono">/lib/modules/$(uname -r)/misc/pcan.ko</td><td>PEAK driver (netdev build) &mdash; rebuild after any kernel update</td></tr>
+          <tr><td class="mono">/etc/modules-load.d/pcan.conf</td><td>Loads <code>pcan</code> at boot</td></tr>
+          <tr><td class="mono">/etc/modprobe.d/blacklist-peak.conf</td><td>Blacklists the mainline <code>peak_usb</code> driver (written by the PEAK installer)</td></tr>
+          <tr><td class="mono">~/rebotarm_ros2/third_party/reBotArm_control_py/config/rebotarm_rs.yaml</td><td><code>channel: can_arm</code> &mdash; which interface the app talks to</td></tr>
           <tr><td class="mono">~/rebot_hand_teleop/presets.json</td><td>Saved box/inversion presets (gitignored, per-machine)</td></tr>
           <tr><td class="mono">~/.local/share/applications/rebot-arm-teleop.desktop</td><td>Desktop launcher entry</td></tr>
         </tbody>

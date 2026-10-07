@@ -6,8 +6,13 @@
 # store employee should ever need to run themselves. It does not touch
 # the arm's own physical assembly/power (see the setup guide for that);
 # it only prepares the Linux host: the Python environment, the vendored
-# robot-control library, the CAN adapter's auto-naming, and a one-click
-# desktop launcher for day-to-day use.
+# robot-control library (and its config, pointed at the RS arm on can_arm),
+# the CAN adapter's auto-naming, and a one-click desktop launcher for
+# day-to-day use.
+#
+# It does NOT build the PEAK PCAN-USB kernel driver - that's a separate,
+# kernel-version-specific step (setup guide, Section 7). The CAN step below
+# only renames/configures an interface once that driver creates it.
 #
 # Targets the platform this app was actually built/tested on: an NVIDIA
 # Jetson (aarch64) running Ubuntu 24.04, with a PEAK PCAN-USB-compatible
@@ -153,6 +158,44 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# 3b. Point the control library at the RS (CAN) arm on can_arm
+# ---------------------------------------------------------------------------
+# A fresh clone of reBotArm_control_py is NOT configured for this arm out of
+# the box - found on a fresh Thor bring-up, two separate settings both
+# needed changing before ENABLE would work:
+#   - config/rebotarm.yaml's `hardware_yaml:` selects which hardware config
+#     RebotArm() loads (robot_control.py calls RebotArm() with no args, so
+#     this is the only thing that decides it). Upstream points it at
+#     rebotarm_dm.yaml - the Damiao/USB-serial B601-DM variant - which fails
+#     on ENABLE with "new_dm_serial failed: open serial port /dev/ttyACM0".
+#     This arm is the B601-RS (RobStride, CAN): rebotarm_rs.yaml.
+#   - config/rebotarm_rs.yaml's `channel:` defaults to can0, which on a Thor
+#     is usually the onboard (unwired) mttcan controller, not the PEAK
+#     adapter - see CAN_SETUP.md. Step 5 below pins the adapter to can_arm.
+# Both edits are idempotent (re-running just re-asserts the same values) and
+# each is verified afterward, so a future upstream layout change fails loudly
+# here instead of silently at ENABLE time.
+log "Configuring the control library for the B601-RS on can_arm"
+LIB_GLOBAL_CFG="$CONTROL_PY_DIR/config/rebotarm.yaml"
+LIB_RS_CFG="$CONTROL_PY_DIR/config/rebotarm_rs.yaml"
+[ -f "$LIB_GLOBAL_CFG" ] || die "$LIB_GLOBAL_CFG not found - reBotArm_control_py's config layout has changed upstream; fix this step by hand (see the setup guide, Section 7)."
+[ -f "$LIB_RS_CFG" ] || die "$LIB_RS_CFG not found - reBotArm_control_py's config layout has changed upstream; fix this step by hand (see the setup guide, Section 7)."
+
+[ "$(grep -cE '^[[:space:]]*hardware_yaml:' "$LIB_GLOBAL_CFG")" = "1" ] \
+    || die "Expected exactly one 'hardware_yaml' line in $LIB_GLOBAL_CFG - edit it by hand to select rebotarm_rs.yaml."
+sed -i -E '/^[[:space:]]*hardware_yaml:/s/rebotarm_dm\.yaml/rebotarm_rs.yaml/' "$LIB_GLOBAL_CFG"
+grep -E '^[[:space:]]*hardware_yaml:' "$LIB_GLOBAL_CFG" | grep -q 'rebotarm_rs\.yaml' \
+    || die "hardware_yaml in $LIB_GLOBAL_CFG still doesn't point at rebotarm_rs.yaml: $(grep 'hardware_yaml' "$LIB_GLOBAL_CFG")"
+ok "hardware_yaml -> rebotarm_rs.yaml"
+
+[ "$(grep -cE '^[[:space:]]*channel:' "$LIB_RS_CFG")" = "1" ] \
+    || die "Expected exactly one 'channel:' line in $LIB_RS_CFG - edit it by hand to read 'channel: can_arm'."
+sed -i -E 's/^([[:space:]]*channel:[[:space:]]*).*/\1can_arm/' "$LIB_RS_CFG"
+grep -qE '^[[:space:]]*channel:[[:space:]]*can_arm[[:space:]]*$' "$LIB_RS_CFG" \
+    || die "channel in $LIB_RS_CFG isn't can_arm after editing: $(grep 'channel:' "$LIB_RS_CFG")"
+ok "channel -> can_arm"
+
+# ---------------------------------------------------------------------------
 # 4. The hand-teleop app itself
 # ---------------------------------------------------------------------------
 log "Checking for the hand-teleop app"
@@ -254,6 +297,10 @@ log "Software setup complete"
 cat <<EOF
 
 Next steps (see the full setup guide for details/pictures):
+  0. If the PEAK PCAN-USB driver isn't built/installed yet ('lsmod | grep pcan'
+     shows nothing), do that now - setup guide, Section 7.
+     To use 'conda activate' in a normal terminal, run once and reopen it:
+       $CONDA_BIN init bash
   1. Physically set up the arm and power supply, and plug the CAN-USB
      adapter and a webcam into this machine, if you haven't already.
   2. If you just installed the CAN rules for the first time (step 5
