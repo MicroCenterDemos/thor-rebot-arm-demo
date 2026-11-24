@@ -2,3 +2,8 @@ __pycache__/
 *.pyc
 .venv/
 presets.json
+# downloaded by install.sh / the launcher / first run (depth_estimation.py --download)
+models/*.onnx
+models/*.part
+# generated per machine by install.sh (absolute paths)
+run_hand_teleop.sh

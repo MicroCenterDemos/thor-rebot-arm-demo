@@ -12,11 +12,16 @@ edges via the box icon, upper right):
   - hand Y                 -> height within the box; the bottom also tilts
                                the end effector forward, like reaching down
                                for something on a table
-  - hand size (depth proxy) -> forward reach within the box
+  - hand depth              -> forward reach within the box (hand size,
+                               continuously corrected by a monocular depth
+                               model - see depth_estimation.py)
   - hand rotation           -> joint6 (wrist roll, not part of the box)
   - thumb-index pinch       -> gripper
-joint1 (base yaw) and joint5 (kept planar) are solved/derived automatically
+joint1 (base yaw) and the free wrist joints 4/5 are solved automatically
 from the above - see robot_control.update_arm_target().
+
+Top-right icon row: gear (settings), cube (box editor), floppy (presets), and
+the DEPTH box, which overlays the colorized depth map on the video.
 
 Easter eggs (either works from READY or TRACKING, and drops the engage gate
 afterward - see App._update_gesture_egg/_advance_shake and
@@ -52,6 +57,9 @@ on every engage (see mapping.hand_scale_to_forward) - no key for this.
 from __future__ import annotations
 
 import argparse
+import collections
+import functools
+import math
 import sys
 import time
 
@@ -60,11 +68,14 @@ import numpy as np
 
 import mapping
 from box_editor import BoxEditor
+from camera import LatestFrameGrabber
+from depth_estimation import DepthEstimator
+from depth_panel import DepthToggle
 from display_utils import get_screen_resolution
 from hand_tracking import HandTracker, draw_engage_guide, draw_landmarks
 from presets import PresetsPanel
 from mapping import (
-    EmaSmoother, hand_scale_to_forward, hand_to_gripper,
+    OneEuroFilter, hand_scale_to_forward, hand_to_gripper,
     hand_to_height_and_tilt, hand_to_joint6, hand_to_lateral,
 )
 from robot_control import RobotHandle, JOINT1_IDX, JOINT6_IDX
@@ -104,6 +115,18 @@ def _stripe_pattern(ys: np.ndarray, xs: np.ndarray, stripe_width: int) -> np.nda
     return out
 
 
+@functools.lru_cache(maxsize=32)
+def _caution_patch(x0: int, y0: int, x1: int, y1: int, stripe_width: int) -> np.ndarray:
+    """The stripe pattern for one rect, computed once per (rect, stripe
+    width) and reused every frame - the geometry only changes on a window
+    resize. (Rebuilding it with np.mgrid every frame was a measurable slice
+    of the main loop's time, i.e. added camera-to-arm latency.)"""
+    yy, xx = np.mgrid[y0:y1, x0:x1]
+    patch = _stripe_pattern(yy, xx, stripe_width)
+    patch.setflags(write=False)
+    return patch
+
+
 def _fill_caution_rect(frame: np.ndarray, x0: int, y0: int, x1: int, y1: int, stripe_width: int) -> None:
     """Fills frame[y0:y1, x0:x1] with a diagonal black/yellow hazard-stripe
     pattern, in place. Vectorized (numpy) rather than per-pixel Python -
@@ -113,8 +136,7 @@ def _fill_caution_rect(frame: np.ndarray, x0: int, y0: int, x1: int, y1: int, st
     the window's) - same look either way, instead of a bare/white gap."""
     if y1 <= y0 or x1 <= x0:
         return
-    yy, xx = np.mgrid[y0:y1, x0:x1]
-    frame[y0:y1, x0:x1] = _stripe_pattern(yy, xx, stripe_width)
+    frame[y0:y1, x0:x1] = _caution_patch(x0, y0, x1, y1, stripe_width)
 
 
 def draw_caution_border(frame: np.ndarray, thickness: int, stripe_width: int) -> None:
@@ -166,6 +188,11 @@ class App:
         else:
             cap_w, cap_h = BASE_W, BASE_H  # camera not ready yet - fall back
 
+        # From here on the camera is read by a background thread that always
+        # yields the newest frame (see camera.py) - run() never touches
+        # self.cap directly again.
+        self.grabber = LatestFrameGrabber(self.cap)
+
         self.fullscreen = False
         self._video_rect = (0, 0, cap_w, cap_h)  # (x_off, y_off, w, h) of the video within the canvas; _compose_canvas keeps this current
         # WINDOW_NORMAL: resizable (also required for the WND_PROP_FULLSCREEN
@@ -203,6 +230,7 @@ class App:
         self.settings = SettingsPanel(win_w, win_h)
         self.box_editor = BoxEditor(win_w, win_h)
         self.presets = PresetsPanel(win_w, win_h, right_edge_x=self.box_editor.icon_box[0])
+        self.depth_toggle = DepthToggle(win_w, win_h, right_edge_x=self.presets.icon_box[0])
         self.frame_w = self.frame_h = None  # force _apply_render_size's change-check to run once
         self._apply_render_size(win_w, win_h)
 
@@ -215,7 +243,26 @@ class App:
         # (matches_target=False) with num_hands=1; you just can't see both
         # hands debugged at once anymore.
         self.tracker = HandTracker(num_hands=1)
-        self.smoother = EmaSmoother()
+        # Monocular depth model: loads (and, on a machine that skipped
+        # install.sh, downloads) in its own thread right now, so the window
+        # is up immediately and depth simply starts contributing once ready.
+        self.depth = DepthEstimator()
+        self._depth_last_t = 0.0           # newest depth result already consumed
+        self._depth_n0: float | None = None  # hand pop-out ratio at engage time (see _update_depth_bias)
+        self._lock_depth_n: list[float] = []
+        self._depth_bias = 0.0             # ln-inverse-depth correction to hand size, from the depth map
+        self._depth_bias_applied = 0.0     # ... after a short low-pass, so 5 Hz depth updates don't step the arm
+        self._depth_fresh_t = 0.0
+        self._lnrho_hist: collections.deque = collections.deque(maxlen=90)  # (t, filtered ln hand_scale)
+        self._prev_frame_t: float | None = None
+        # palm-facing gate (see mapping.PALM_FACING_*): smoothed facing, which
+        # side of the hand faced the camera at engage, and hysteresis state.
+        self._facing = 1.0
+        self._palm_side = 0
+        self._palm_ok = True
+        self._palm_issue = False
+        self._legend = cv2.applyColorMap(np.linspace(255, 0, 120, dtype=np.uint8).reshape(-1, 1), cv2.COLORMAP_TURBO)
+        self.smoother = OneEuroFilter(mapping.FILTER_MIN_CUTOFF_HZ, mapping.FILTER_BETA)
         self.robot = RobotHandle(
             ready_forward_offset=mapping.READY_FORWARD_OFFSET,
             ready_raise_offset=mapping.READY_RAISE_OFFSET,
@@ -306,6 +353,7 @@ class App:
         self.settings.resize(w, h)
         self.box_editor.resize(w, h)
         self.presets.resize(w, h, right_edge_x=self.box_editor.icon_box[0])
+        self.depth_toggle.resize(w, h, right_edge_x=self.presets.icon_box[0])
 
     def _toggle_fullscreen(self) -> None:
         self.fullscreen = not self.fullscreen
@@ -327,6 +375,8 @@ class App:
         # by the open one's own close-on-outside-click logic, and only
         # close it rather than switching straight to the one just clicked
         # (would've taken two clicks: one to close, one to actually open).
+        if self.depth_toggle.handle_mouse(event, x, y):  # a plain toggle - no panel to open/close
+            return
         if event == cv2.EVENT_LBUTTONDOWN:
             for panel in (self.settings, self.box_editor, self.presets):
                 if point_in_box(x, y, panel.icon_box):
@@ -359,6 +409,11 @@ class App:
         self.rapid_move_since = None
         self._lock_scale_sum = 0.0
         self._lock_scale_n = 0
+        self._lock_depth_n = []
+        self._depth_bias = self._depth_bias_applied = 0.0
+        self._lnrho_hist.clear()
+        self._prev_frame_t = None
+        self._palm_ok, self._palm_issue = True, False
         self._fwd = 0.0
         self._lat = 0.0
         self._hgt = 0.0
@@ -372,23 +427,122 @@ class App:
         self.robot.move_to_ready()
         self._reset_gate()
 
+    # -- monocular depth assist --------------------------------------------
+    def _new_depth_result(self):
+        """The newest depth result, once - None if there isn't one that
+        hasn't already been consumed."""
+        res = self.depth.latest()
+        if res is None or res.t <= self._depth_last_t:
+            return None
+        self._depth_last_t = res.t
+        return res
+
+    def _update_depth_bias(self, t_frame: float, now: float) -> float:
+        """Complementary filter between two depth cues, returning the
+        ln-factor to apply to the (filtered) hand size.
+
+        Hand size is smooth and fast (30 Hz) but only a proxy: it also moves
+        with finger curl and wrist tilt. The depth map is an independent,
+        slow (~5 Hz), noisier measurement of the hand's actual distance. Each
+        new depth frame gives an inverse-depth ratio rho_d for the hand
+        relative to engage time; the gap between that and the hand-size
+        ratio rho_s *at the same instant* (looked up in a short history,
+        since depth lags the camera) is how wrong hand size currently is.
+        `bias` low-passes that gap (DEPTH_BIAS_GAIN per frame) and is added
+        to ln(hand_size): hand size supplies the fast motion, depth trims
+        its slow drift. rho_d comes from the pop-out ratio r = n/n0 as
+        rho_d = u + r*(1-u): the hand's disparity is measured above the
+        background's, and u = DEPTH_BG_RATIO is the assumed hand/background
+        distance ratio that puts the background's own disparity back in.
+        With no usable depth (disabled, not ready, stale, no engage
+        reference) the correction relaxes back to zero rather than
+        freezing at a stale value."""
+        dt = 0.033 if self._prev_frame_t is None else min(max(t_frame - self._prev_frame_t, 1e-3), 0.2)
+        self._prev_frame_t = t_frame
+        cfg = mapping
+        if cfg.DEPTH_ASSIST and self._depth_n0 and self._scale_origin:
+            res = self._new_depth_result()
+            if res is not None and res.valid and len(self._lnrho_hist) >= 2:
+                ts, vals = zip(*self._lnrho_hist)
+                if ts[0] <= res.t <= ts[-1] + 0.1:
+                    u = cfg.DEPTH_BG_RATIO
+                    rho_d = u + (res.n / self._depth_n0) * (1.0 - u)
+                    ln_s = float(np.interp(res.t, ts, vals)) - math.log(self._scale_origin)
+                    gap = math.log(max(rho_d, 0.05)) - ln_s
+                    if abs(gap) < 2.0 * cfg.DEPTH_MAX_BIAS:  # wild disagreement = bad depth frame, ignore
+                        self._depth_bias += cfg.DEPTH_BIAS_GAIN * (gap - self._depth_bias)
+                        self._depth_bias = max(-cfg.DEPTH_MAX_BIAS, min(cfg.DEPTH_MAX_BIAS, self._depth_bias))
+                        self._depth_fresh_t = now
+            if now - self._depth_fresh_t > cfg.DEPTH_STALE_S:
+                self._depth_bias *= math.exp(-dt / 1.0)
+        else:
+            self._depth_bias *= math.exp(-dt / 0.5)
+        self._depth_bias_applied += (self._depth_bias - self._depth_bias_applied) * (1.0 - math.exp(-dt / 0.25))
+        return self._depth_bias_applied
+
+    def _depth_status(self) -> str:
+        if not mapping.DEPTH_ASSIST:
+            return "depth assist: off"
+        if not self.depth.ready:
+            return self.depth.status
+        res = self.depth.latest()
+        ms = f" {res.infer_ms:.0f}ms" if res is not None else ""
+        if self.engaged:
+            return (f"depth: bias {self._depth_bias_applied:+.2f}{ms}" if self._depth_n0
+                    else f"depth: no engage ref (hand size only){ms}")
+        return f"{self.depth.status}{ms}"
+
+    def _apply_depth_overlay(self, frame: np.ndarray, res) -> None:
+        """Blends the colorized depth map over the video (in place). Done on
+        the full-res frame, before the skeleton is drawn, so the landmarks
+        stay on top."""
+        h, w = frame.shape[:2]
+        vis = cv2.resize(res.vis, (w, h), interpolation=cv2.INTER_LINEAR)
+        a = mapping.DEPTH_OVERLAY_ALPHA
+        cv2.addWeighted(vis, a, frame, 1.0 - a, 0, dst=frame)
+        if res.hand_xy is not None:  # where the depth sample is taken from
+            c = (int(res.hand_xy[0] * w), int(res.hand_xy[1] * h))
+            cv2.circle(frame, c, max(6, h // 60), (255, 255, 255), 2, cv2.LINE_AA)
+
+    def _draw_depth_legend(self, canvas: np.ndarray) -> None:
+        x_off, y_off, vid_w, vid_h = self._video_rect
+        s = self._scale_px
+        bw, bh = s(14), s(120)
+        x1 = x_off + vid_w - s(SAFE_MARGIN) - s(30)
+        y0 = y_off + vid_h // 2 - bh // 2
+        canvas[y0:y0 + bh, x1:x1 + bw] = cv2.resize(self._legend, (bw, bh), interpolation=cv2.INTER_LINEAR)
+        cv2.rectangle(canvas, (x1, y0), (x1 + bw, y0 + bh), (255, 255, 255), 1)
+        for label, y in (("near", y0 - s(6)), ("far", y0 + bh + s(14))):
+            cv2.putText(canvas, label, (x1 - s(6), y), cv2.FONT_HERSHEY_SIMPLEX, 0.4 * self.ui_scale,
+                        (255, 255, 255), max(1, s(1)), cv2.LINE_AA)
+
     # -- per-frame engage-gate / tracking logic --------------------------
-    def _update_control(self, obs, now: float) -> bool:
+    def _update_control(self, obs, now: float, t_frame: float) -> bool:
         """Returns True if a fresh tracking update was applied this frame
-        (values are stashed on self._fwd/_lat/_hgt/_pitch/_j6/_grip for the HUD)."""
+        (values are stashed on self._fwd/_lat/_hgt/_pitch/_j6/_grip for the HUD).
+        `t_frame` is the camera frame's capture timestamp - what the filters
+        run on - while `now` drives the gate/grace timers."""
         if not self.robot.connected:
             return False
+
+        if obs.present and obs.matches_target:  # smoothed so one noisy frame can't flip the gate
+            self._facing += 0.4 * (obs.palm_facing - self._facing)
 
         if not self.engaged:
             in_zone = (
                 obs.present and obs.matches_target
                 and mapping.in_lock_zone(*obs.palm_xy_norm)
+                and self._facing >= mapping.PALM_FACING_ENGAGE  # palm to the camera, or the hold doesn't count
             )
             if in_zone:
                 if self.lock_started is None:
                     self.lock_started = now
                     self._lock_scale_sum = 0.0
                     self._lock_scale_n = 0
+                    self._lock_depth_n = []
+                res = self._new_depth_result()
+                if res is not None and res.valid and res.t >= self.lock_started:
+                    self._lock_depth_n.append(res.n)
                 # Accumulate hand_scale for the whole hold, not just its
                 # last frame, so a single noisy landmark reading right at
                 # the 3s mark can't skew the auto-calibrated origin below.
@@ -398,6 +552,7 @@ class App:
                 if elapsed >= mapping.LOCK_IN_SECONDS:
                     self.engaged = True
                     self.lock_started = None
+                    self._palm_side, self._palm_ok, self._palm_issue = obs.palm_side, True, False
                     self.smoother.reset()
                     self.prev_xy = None
                     # Auto-calibrated depth origin (see mapping.
@@ -407,12 +562,35 @@ class App:
                     # self-adjusts for hand size/camera distance with no
                     # manual calibration step.
                     self._scale_origin = self._lock_scale_sum / self._lock_scale_n
+                    # Same idea for the depth map: the hand's pop-out ratio
+                    # while holding still becomes the "1.0" the depth
+                    # correction is measured against. Needs a couple of
+                    # samples, else depth assist sits this engage out.
+                    self._depth_n0 = (
+                        float(np.median(self._lock_depth_n)) if len(self._lock_depth_n) >= 2 else None
+                    )
+                    self._depth_bias = self._depth_bias_applied = 0.0
+                    self._lnrho_hist.clear()
+                    self._prev_frame_t = None
             else:
                 self.lock_started = None
             return False
 
         # -- engaged: following the hand --
-        if not (obs.present and obs.matches_target):
+        palm_issue = False
+        if obs.present and obs.matches_target:
+            # Palm-away gate with hysteresis: lost below PALM_FACING_LOST or
+            # when the hand has turned over (the visible side differs from
+            # the one at engage); back only above PALM_FACING_RETURN.
+            side_ok = self._palm_side == 0 or obs.palm_side in (0, self._palm_side)
+            if self._palm_ok:
+                if self._facing < mapping.PALM_FACING_LOST or not side_ok:
+                    self._palm_ok = False
+            elif self._facing > mapping.PALM_FACING_RETURN and side_ok:
+                self._palm_ok = True
+            palm_issue = not self._palm_ok
+        self._palm_issue = palm_issue
+        if not (obs.present and obs.matches_target) or palm_issue:
             # Don't instantly bail to READY on a single dropped/mislabeled
             # frame - MediaPipe misses a frame here and there (motion blur,
             # a finger occluding the palm, a borderline handedness flicker)
@@ -422,7 +600,9 @@ class App:
             # once the gap outlasts TRACKING_LOSS_GRACE_SECONDS.
             if self.hand_lost_since is None:
                 self.hand_lost_since = now
-            elif now - self.hand_lost_since >= mapping.TRACKING_LOSS_GRACE_SECONDS:
+            elif now - self.hand_lost_since >= (
+                mapping.PALM_AWAY_GRACE_SECONDS if palm_issue else mapping.TRACKING_LOSS_GRACE_SECONDS
+            ):
                 self._return_to_ready()
             return False
         if self.hand_lost_since is not None:
@@ -436,11 +616,17 @@ class App:
             self.hand_lost_since = None
             self.prev_xy, self.prev_t = None, None
 
-        x, y, p, rot, scale = self.smoother.update(
-            *obs.palm_xy_norm, obs.pinch_norm, obs.rotation_rad, obs.hand_scale
+        # One Euro filter on (x, y, pinch, rotation, ln(scale)) - depth in
+        # log space so a given relative size change filters the same near or far.
+        x, y, p, rot, log_scale = self.smoother.update(
+            t_frame, *obs.palm_xy_norm, obs.pinch_norm, obs.rotation_rad,
+            math.log(max(obs.hand_scale, 1e-6)),
         )
+        self._lnrho_hist.append((t_frame, log_scale))
+        rot *= mapping.palm_fade(self._facing)  # twist estimate fades out as the palm turns away
+        scale = math.exp(log_scale + self._update_depth_bias(t_frame, now))
         if self.prev_xy is not None and self.prev_t is not None:
-            speed = mapping.hand_speed(self.prev_xy, (x, y), now - self.prev_t)
+            speed = mapping.hand_speed(self.prev_xy, (x, y), t_frame - self.prev_t)
             if speed > mapping.RAPID_MOVE_THRESHOLD:
                 # Same reasoning as the loss grace period above: a single
                 # noisy landmark frame can spike the smoothed position
@@ -456,7 +642,7 @@ class App:
                     self._return_to_ready()
                 return False
             self.rapid_move_since = None
-        self.prev_xy, self.prev_t = (x, y), now
+        self.prev_xy, self.prev_t = (x, y), t_frame
 
         fwd = hand_scale_to_forward(scale, self._scale_origin)
         lat = hand_to_lateral(x)
@@ -678,6 +864,8 @@ class App:
             return f"...rock on? hold still... {held:.1f}/{mapping.ROCK_HOLD_SECONDS:.1f}s"
         if self.engaged:
             if self.hand_lost_since is not None:
+                if self._palm_issue:
+                    return "TRACKING (turn palm to camera, holding...)"
                 return "TRACKING (hand lost, holding...)"
             if self.rapid_move_since is not None:
                 return "TRACKING (fast move, holding...)"
@@ -700,13 +888,13 @@ class App:
             # last engage - see mapping.hand_scale_to_forward - shown for
             # visibility, not something the user sets.
             origin_str = f" origin={self._scale_origin:.3f}" if self._scale_origin is not None else ""
-            scale_str = f"   scale: {obs.hand_scale:.3f}{origin_str}"
+            scale_str = f"   scale: {obs.hand_scale:.3f}{origin_str}   palm: {self._facing:.2f}"
         else:
             hand_str = "no"
             scale_str = ""
         lines = [
             f"FPS: {fps:4.1f}   hand: {hand_str}{scale_str}",
-            f"state: {self._state_str(now)}"
+            f"{self._depth_status()}   state: {self._state_str(now)}"
             + (f"   ERROR: {self.robot.last_error}" if self.robot.last_error else ""),
         ]
         if has_target:
@@ -782,13 +970,29 @@ class App:
         fps = 0.0
         try:
             while True:
-                ok, frame = self.cap.read()
+                ok, frame, t_frame = self.grabber.read(timeout=0.5)
                 if not ok:
-                    print("[camera] frame read failed, stopping")
-                    break
+                    if self.grabber.failed:
+                        print("[camera] frame read failed, stopping")
+                        break
+                    cv2.waitKey(1)  # keep the window responsive through a camera stall
+                    continue
                 frame = cv2.flip(frame, 1)  # mirror, per requested X-axis mapping
 
                 obs = self.tracker.process(frame, want_handedness=self.settings.want_handedness)
+
+                # Depth model: hand it the newest frame whenever it's idle
+                # (~5 Hz) - it runs entirely in its own thread. Done before
+                # anything is drawn on `frame`.
+                if (mapping.DEPTH_ASSIST or self.depth_toggle.on) and self.depth.wants_frame():
+                    poly = None
+                    if obs.present and obs.matches_target and obs.landmarks_px:
+                        fh_, fw_ = frame.shape[:2]
+                        poly = np.array([obs.landmarks_px[i] for i in (0, 1, 5, 9, 13, 17)], dtype=np.float32) / (fw_, fh_)
+                    self.depth.submit(frame, t_frame, poly)
+                depth_res = self.depth.latest() if self.depth_toggle.on else None
+                if depth_res is not None:
+                    self._apply_depth_overlay(frame, depth_res)
                 draw_landmarks(frame, obs)
 
                 now = time.monotonic()  # single timestamp, reused for both fps and control logic
@@ -827,10 +1031,13 @@ class App:
                 # (a scripted shake/dance), so showing them would be
                 # misleading rather than informative.
                 gesture_active = self._update_gesture_egg(obs, now) or self._update_rock_egg(obs, now)
-                has_target = False if gesture_active else self._update_control(obs, now)
+                has_target = False if gesture_active else self._update_control(obs, now, t_frame)
                 self._draw_gate_guide(canvas, obs, now)
 
                 self._draw_buttons(canvas)
+                self.depth_toggle.draw(canvas, self.depth.status if not self.depth.ready or depth_res is None else "")
+                if depth_res is not None:
+                    self._draw_depth_legend(canvas)
                 self._draw_hud(canvas, obs, has_target, fps, now)
                 self.settings.draw(canvas)
                 self.box_editor.draw(canvas)
@@ -862,8 +1069,9 @@ class App:
                         self._toggle_fullscreen()
         finally:
             self.robot.disable()
+            self.depth.close()
             self.tracker.close()
-            self.cap.release()
+            self.grabber.release()
             cv2.destroyAllWindows()
 
 

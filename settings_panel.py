@@ -5,7 +5,7 @@ right/left hand selector and toggles/slider for the tunables that are
 otherwise only reachable by editing mapping.py and restarting:
 
   - hand selector (Right / Left)
-  - invert switches for joint1 / joint5 / joint6
+  - invert switches for lateral / height / depth / joint6 (and joint5 in legacy mode), and a Depth Assist on/off switch
   - a slider for how far open the gripper's "open" end maps to
 
 Everything here mutates `mapping` module attributes directly at runtime
@@ -43,9 +43,13 @@ TOGGLE_ROWS = [
     ("Invert Lateral", "INVERT_LATERAL"),
     ("Invert Height", "INVERT_HEIGHT"),
     ("Invert Depth", "INVERT_DEPTH"),
-    ("Invert Joint 5", "INVERT_JOINT5"),
     ("Invert Joint 6", "INVERT_ROTATION"),
+    ("Depth Assist", "DEPTH_ASSIST"),
 ]
+if not mapping.FREE_WRIST:
+    # joint5 is only a user-facing invert when it's slaved to joint1 (legacy
+    # mode); with the free wrist it's solved by IK and has no sign to flip.
+    TOGGLE_ROWS.insert(3, ("Invert Joint 5", "INVERT_JOINT5"))
 
 
 def _point_in_box(px, py, box) -> bool:

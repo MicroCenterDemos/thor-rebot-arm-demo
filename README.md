@@ -234,6 +234,10 @@ python app.py                # default camera index 0
 python app.py --camera 1     # if your webcam isn't /dev/video0
 ```
 
+(Or just use the desktop icon / `./run_hand_teleop.sh`, which also does a
+best-effort check that `onnxruntime` and the depth model are present — see
+[Monocular depth assist](#monocular-depth-assist).)
+
 Before trusting a freshly set-up machine near people or product:
 - Press **ENABLE**, confirm the arm reaches ready pose cleanly — no
   grinding or stalling.
@@ -280,18 +284,182 @@ own convention: `BOX_X` = forward reach, `BOX_Y` = height, `BOX_Z` = lateral.
 - Hand Y → height within `BOX_Y`; the bottom of the range also tilts the
   end effector forward, proportional to how close to the bottom - like
   reaching down for something on a table
-- Hand size in frame (depth proxy) → forward reach within `BOX_X` (bigger/
-  closer hand = more reach; calibrate `HAND_SCALE_NEAR`/`FAR` in `mapping.py`)
+- Hand depth → forward reach within `BOX_X` (closer hand = more reach). Depth
+  is hand size in frame, continuously corrected by a monocular depth model —
+  see [Monocular depth assist](#monocular-depth-assist). Self-calibrates on
+  every engage; nothing to set.
 - Hand rotation (in-plane wrist twist) → **joint6** (wrist roll; not part
-  of the box)
+  of the box). Bounded to ±0.8 rad (~46°) with a small deadband, and only
+  trusted while your palm faces the camera — see
+  [Keep your palm to the camera](#keep-your-palm-to-the-camera)
 - Thumb–index pinch → **gripper** open/close
 
-joint1 (base yaw) is *not* commanded directly anymore: with lateral now a
-real Cartesian target, whole-arm IK naturally finds whatever joint1 angle
-points the arm there. joint5 is still slaved to keep the end effector
-planar, just fed whatever joint1 the IK solve actually landed on (read
-back after the fact) instead of a hand-derived value - see
-`robot_control.update_arm_target()`'s docstring for the full reasoning.
+joint1 (base yaw) is *not* commanded directly: with lateral a real
+Cartesian target, whole-arm IK finds whatever joint1 angle points the arm
+there.
+
+**Free wrist (joints 4 and 5).** Position is the hard goal; tool orientation
+is only a soft preference. The servo's IK (`robot_control._solve_soft_ik`)
+solves joints 1–5 as a *prioritized* problem: end-effector position first,
+exactly, then the preferred orientation (`WRIST_ORIENT_WEIGHTS` in
+`mapping.py` — roll about forward, pitch about lateral, yaw about vertical)
+using only the freedom position leaves over. So orientation can never cost
+reach, and joint5 is no longer slaved to joint1 (that slaving, plus the old
+full-pose IK pinning the tool orientation, is what kept joints 4/5 stiff and
+made them hug their limits at the edges of the workspace). joint6 (wrist
+roll) is still driven directly by the hand's twist. `FREE_WRIST = False`
+restores the old behaviour. Note the *hardware* limits for joints 4 and 5 are
+±1.57 rad (URDF), so that is the most they can ever travel. Measured in
+simulation against the old IK, at the extremes of the box editor's absolute
+limits: 137/140 vs 131/140 test poses reachable, and joint4 peaks at −1.02
+instead of being pinned at its −1.57 stop. Inside the default box the two
+solutions coincide (the old orientation demand was already satisfiable there),
+so don't expect the arm to look different near the middle.
+
+### Keep your palm to the camera
+
+Hand size, pinch and especially the in-plane twist angle are only reliable
+while the palm faces the camera; turned edge-on, the twist estimate goes
+wild (it used to send the wrist spinning). So the app measures **palm
+facing** each frame — `|cos|` of the angle between the palm's normal (from
+MediaPipe's metric 3D landmarks) and the camera axis: 1.0 flat to the camera,
+~0.87 at 30° off, ~0.7 at 45°, ~0.5 at 60°, 0 edge-on — plus which side of
+the hand the camera sees (it flips when the hand turns over, whatever the
+handedness label says, so no left/right-hand assumptions). Thresholds are in
+`mapping.py` (`PALM_FACING_*`):
+
+- **Engage:** the 3-second hold only counts while facing ≥ 0.80 (the circle
+  says "palm to camera - hold here"). The visible side at that moment is
+  remembered as the palm side for the session.
+- **Twist fade:** joint6 follows your wrist twist at full strength above 0.85
+  facing and fades smoothly to neutral by 0.62. No cliff.
+- **Palm away:** below 0.50 (or with the hand turned over) the arm freezes in
+  place ("turn palm to camera, holding…"), resumes above 0.65 (hysteresis, so
+  it can't chatter), and after `PALM_AWAY_GRACE_SECONDS` (1.5 s) drops to
+  ready like a lost hand. The live value shows in the HUD as `palm: 0.93`.
+
+### Arm posture and wrist calm
+
+The B601-RS is built folded: at q=0 the upper arm (joint2→joint3) lies *back*
+behind the shoulder and the forearm lies on top of it pointing forward;
+raising q2 lifts the upper arm toward vertical (π/2) and past it, i.e. leaning
+forward; raising q3 unfolds the forearm upward. The working posture should be
+the folded one — "first bar laying back, second linkage on top of it." The IK
+(`robot_control._solve_soft_ik`) is shaped to match, entirely in the position
+task's null space so it never costs reach:
+
+- **Joint cost** (`SERVO_JOINT_COST`): wrist joints 4/5 are expensive to
+  move, shoulder/elbow cheap. A plain min-norm IK treats all joints equally and
+  swung the light wrist through big angles while the base barely moved — in
+  simulation the wrist did ~64% of the shoulder/elbow/wrist motion.
+- **Posture pull** (`SERVO_POSTURE_GAIN`): leans toward the ready posture
+  (upper arm back, forearm over it), keeps the wrist near neutral, and points
+  joint1 at the target's bearing (so base yaw and wrist yaw can't wind against
+  each other).
+- **Full joint travel.** Joints 1–5 use the URDF limits (less a small margin,
+  `SERVO_JOINT_BOUNDS`), so the arm has all the movement it needs to copy your
+  hand across the workspace cube. Beyond the hardware limits there is exactly
+  one motion rule:
+- **Wrist-forward rule** (`ENFORCE_WRIST_FORWARD`): joint5's *position in space*
+  never goes behind joint2's, measured along the arm's heading so it holds at
+  any base angle. It is a high-priority constraint inside the IK (aims for
+  `WRIST_BEHIND_SHOULDER_MARGIN`, 3 cm; never crosses
+  `WRIST_BEHIND_SHOULDER_HARD`, 1.5 cm) plus a guard on the command that slides
+  the arm back along the boundary. It applies only to live hand tracking — the
+  move-to-ready / shutdown trajectories and the easter-egg moves are exempt.
+- **Self-collision veto** (`SELF_COLLISION_VETO`): the rule alone doesn't stop
+  every collision (the shoulder housing can still meet the wrist link when the
+  hand asks for something very close to the base), so the IK also checks the
+  URDF's own collision meshes (hpp-fcl) and refuses any solution — and any
+  commanded pose — that would intersect the arm with itself; that target is
+  treated as out of reach. Also `WORKSPACE_MIN_RADIUS` (0.20 m) pushes targets
+  near the base axis outward.
+- **Never stuck.** If the IK has been failing for a quarter second
+  (`IK_RESEED_AFTER_TICKS`) it walks the target back toward the ready pose and
+  re-solves from there, instead of holding at a point it can't leave.
+- **Per-joint smoothing** (`JOINT_SMOOTH_TIMES`, `JOINT_MAX_SPEEDS`): each
+  joint follows the IK with its own critically damped follower — wrist joints
+  slower and softer than the base — and that velocity is the feed-forward.
+
+Verified in simulation by driving the real servo logic with a hand wandering
+over a box for 4 simulated minutes and checking **every commanded pose** against
+the URDF collision meshes:
+
+| box | self-colliding poses | longest hold |
+|---|---|---|
+| default box | 0 / 6000 | 0 s |
+| 0.20 m cube (fwd 0.25–0.45, height 0.12–0.32, lateral ±0.10) | 0 / 6000 | 1.3 s |
+| the over-large saved preset (fwd 0.10–0.51, height −0.03–0.40, lateral ±0.33) | 0 / 6000 | 2.5 s |
+
+(Before the collision veto and the retreat-when-stuck logic, that same preset
+box gave 3–4% colliding poses and an arm that could stay stuck for minutes.)
+
+**Your workspace box still matters.** A box that asks for places the arm can't
+reach without folding into itself — very close to the base, very low and far, or
+very wide — isn't followed there: the arm holds at the edge of what it can do
+(a second or two at worst) and then carries on, rather than intersecting itself.
+Expect the motion to be roughest at those edges (the arm may re-configure when
+it leaves them). For clean 1:1 hand-to-arm copying, keep the box inside roughly
+**0.25–0.45 m forward, ±0.10–0.20 m lateral, 0.12–0.40 m high**; the default box
+is comfortably inside it. The box editor's absolute forward limit is 0.20–0.50 m
+for the same reason.
+
+### Motion pipeline (why it's smooth)
+
+```
+camera thread ──► newest frame + capture timestamp          (camera.py)
+main thread   ──► MediaPipe landmarks ──► One-Euro filter ──► goal (30 Hz)
+                                                                │
+servo thread (100 Hz, robot_control.py) ◄───────────────────────┘
+   critically damped Cartesian follower  →  warm-started IK  →  per-joint rate limit
+   →  MIT position + velocity feed-forward  →  vendor control loop
+```
+
+- **Hand tracking** (`hand_tracking.py`): geometry in pixel space (so hand size
+  and wrist angle aren't skewed by the 16:9 frame), palm = centroid of 5
+  points, hand size = mean of 4 wrist→knuckle lengths, handedness-label
+  flicker on a stationary hand is ignored.
+- **Filtering** (`mapping.OneEuroFilter`): steady when the hand is still,
+  low-lag when it moves; runs on real capture timestamps. Depth is filtered
+  in log space.
+- **Servo** (`robot_control.RobotHandle`): the camera thread only sets a goal;
+  smoothing, IK and CAN sends happen in their own thread at a fixed 100 Hz. IK
+  is warm-started from its own previous solution with a small iteration
+  budget (the vendor's `solve_ik` has no early exit and cost ~25 ms per call
+  here). A target IK can't reach is held at the last reachable point rather
+  than jumping.
+
+### Monocular depth assist
+
+A [Depth Anything V2 Small](https://huggingface.co/onnx-community/depth-anything-v2-small)
+model (int8 ONNX, ~27 MB, `onnxruntime`) starts loading in a background
+thread the moment the app opens, and runs at ~6 Hz on CPU without slowing
+tracking. Hand size alone is a noisy depth cue — it also changes with finger
+curl and wrist tilt — so the depth map is used as a slow *correction* to it
+(`App._update_depth_bias`): hand size supplies the fast, smooth motion, and
+the depth map continuously trims its drift. The model only gives *relative*
+inverse depth (unknown scale/offset per frame), so what's used is the palm's
+pop-out above the scene in units of the scene's own depth spread, compared
+against its value when you engaged. In a synthetic test, a hand-size cue
+deliberately biased by 25% came out at 0.7% error after fusion.
+
+- **DEPTH box** (top right, left of the floppy-disk icon): toggles a colorized
+  depth map (near = warm, far = cool, with a legend) over the video, with a
+  white ring where the hand's depth is sampled. The overlay is for looking;
+  depth assist runs either way.
+- **Depth Assist** switch in the settings panel turns the correction itself on
+  or off live (off = hand size only).
+- Needs a clear view of the scene behind your hand. If the model or
+  `onnxruntime` is missing, or there's no usable depth sample at engage time,
+  the app says so on-screen (HUD / DEPTH box) and carries on with hand size
+  alone — it never blocks tracking.
+- Optional GPU: if the installed `onnxruntime` exposes the CUDA provider it's
+  used automatically; the default pip wheel is CPU-only.
+- Tuning (`mapping.py`): `DEPTH_BIAS_GAIN` (trust in depth), `DEPTH_MAX_BIAS`,
+  `DEPTH_BG_RATIO`, `DEPTH_INPUT_WIDTH` (bigger = slower/sharper),
+  `DEPTH_THREADS`, `DEPTH_OVERLAY_ALPHA`.
+- Fetch the model ahead of time with `python depth_estimation.py --download`
+  (`install.sh` does; the launcher and the app also retry).
 
 **Easter eggs:** hold either gesture for about a second while the arm is
 enabled and the arm returns to ready, plays a scripted sequence, and returns
@@ -324,8 +492,9 @@ ratio doesn't exactly match the window's) gets the same caution-tape
 pattern as the border instead of a bare gap.
 
 **Settings panel**: click the gear icon (upper right) for a right/left hand
-selector, invert toggles (lateral/height/depth/joint5/joint6), and a
-gripper-open slider. **Box editor**: click the cube icon (left of the gear)
+selector, invert toggles (lateral/height/depth/joint6), a **Depth Assist**
+on/off switch, and a gripper-open slider (an "Invert Joint 5" toggle appears
+too only in legacy `FREE_WRIST = False` mode). **Box editor**: click the cube icon (left of the gear)
 to see the workspace box and drag any of its 6 faces to resize that bound,
 with the live value **in inches** shown next to each handle - "Fwd/Height/
 Lateral Max/Min: N.Nin" (internally still meters everywhere else -
@@ -356,34 +525,43 @@ drops back to the ready pose and re-arms the gate.
 
 ## Before you trust it near people or objects
 
-- Every `BOX_*` range, `HAND_SCALE_NEAR`/`FAR` calibration point, and the
-  gripper open/close radians are **unverified** placeholders - tighten via
+- Every `BOX_*` range and the gripper open/close radians are **unverified**
+  placeholders - tighten via
   the box editor / settings panel (or `mapping.py` directly) before
   trusting this near people or objects. Calibrate the gripper by hand first
   with `reBotArm_control_py/example/7_arm_ik_control.py`'s `g <pos>` command.
 - If an axis moves opposite to what you expect, flip the matching
   `INVERT_*` flag - live, via the settings panel, for lateral/height/depth/
-  joint5/joint6 - rather than fighting the math.
+  joint6 - rather than fighting the math.
 - ENABLE drives the arm through joint-zero on its way to the ready pose
   (vendor library behavior) — make sure the arm starts near home and clear
   of obstacles.
-- `robot_control.py`'s `RobotHandle.MAX_STEP_M` / `MAX_ROT_STEP_RAD` clamp
-  every update (Cartesian and per-joint alike) to a small step from the
-  last one requested, so a stretch of failed IK solves followed by a
-  success can't hand the MIT loop a big sudden jump to chase. Learned this
-  one the hard way — see git history / conversation log before loosening
-  it further.
+- The servo's safety limits live in `mapping.py`: `SERVO_MAX_SPEED_M_S`
+  (end-effector speed cap), `JOINT_MAX_SPEED` (per-joint cap after IK, which
+  also stops an IK branch jump from becoming a lurch), and the hold-at-last-
+  reachable-point behaviour for unreachable targets. These replace the old
+  per-camera-frame `MAX_STEP_M` clamp, which existed so a run of failed IK
+  solves followed by a success couldn't hand the controller a big sudden
+  jump — the same protection, now dt-based. Loosen in small steps.
+- `USE_VELOCITY_FEEDFORWARD` sends the arm's intended velocity along with
+  each position setpoint (so the motor's damping term doesn't fight the
+  motion). It's untested on every unit — if an arm buzzes or chatters, set it
+  `False`.
+- `rapid_move` safety, grace windows, and the engage gate are unchanged.
 
 ## Layout
 
 | File | Purpose |
 |---|---|
-| `app.py` | OpenCV GUI: camera feed, wireframe overlay, buttons, engage gate, main loop |
-| `hand_tracking.py` | MediaPipe Tasks HandLandmarker wrapper + skeleton drawing |
-| `mapping.py` | hand landmarks → box-relative Cartesian/joint targets + EMA smoothing |
-| `robot_control.py` | wraps Seeed's `reBotArm_control_py`: enable/disable/e-stop/zero/clear-faults, and the combined Cartesian-IK + joint5/6-override `update_arm_target()` |
+| `app.py` | OpenCV GUI: camera feed, wireframe overlay, buttons, engage gate, depth fusion + overlay, main loop |
+| `camera.py` | background camera reader: always yields the newest frame + its capture timestamp |
+| `hand_tracking.py` | MediaPipe Tasks HandLandmarker wrapper (pixel-space geometry, palm centroid, handedness-flicker guard) + skeleton drawing |
+| `depth_estimation.py` | background monocular depth (Depth Anything V2 Small, ONNX): model download/load, inference thread, hand pop-out sampling, colorized map |
+| `mapping.py` | hand → box-relative Cartesian/joint targets, One-Euro filter, and every tunable (filter, servo, free-wrist, depth) |
+| `robot_control.py` | wraps Seeed's `reBotArm_control_py`: enable/disable/e-stop/zero/clear-faults, plus the 100 Hz servo thread (smoothing → free-wrist IK → rate limits → MIT setpoints) behind `update_arm_target()` |
 | `settings_panel.py` | gear-icon overlay: hand selector, invert toggles, gripper slider |
 | `box_editor.py` | cube-icon overlay: draggable isometric workspace-box editor |
+| `depth_panel.py` | DEPTH-box icon: on/off state for the depth-map overlay |
 | `presets.py` | floppy-icon overlay: named save/load slots for box bounds + inversions, persisted to `presets.json` |
 | `ui_layout.py` | shared caution-border/safe-margin constants so app.py + the three panel overlays agree on how much edge space the border eats up |
 | `display_utils.py` | `xrandr`-based screen resolution detection, used to size the camera capture request |
@@ -393,6 +571,8 @@ drops back to the ready pose and re-arms the gate.
 | `docs/setup_guide.html` | illustrated field manual — store-floor quick start *and* full technician setup |
 | `docs/visual_guide.html` | picture-only store-floor walkthrough |
 | `models/hand_landmarker.task` | MediaPipe hand landmark model bundle |
+| `models/depth_anything_v2_small_int8.onnx` | depth model — **not committed** (gitignored); downloaded by `install.sh` / the launcher / first run |
+| `run_hand_teleop.sh` | launcher (generated by `install.sh`): best-effort `onnxruntime` + depth-model check, then starts the app |
 
 Uses the `handteleop` conda env (Python 3.12, conda-forge Pinocchio —
 kept separate from the ROS2-coupled `rebot` env to avoid a numpy/pinocchio

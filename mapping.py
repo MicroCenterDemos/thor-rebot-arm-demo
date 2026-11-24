@@ -23,9 +23,11 @@ update_arm_target() is the one place that maps these onto the arm's actual
 joint1 (base yaw) is no longer commanded directly: with X and Z now real
 Cartesian targets, whole-arm IK naturally solves whatever joint1 angle
 points the arm at the requested (X, Z), which is simpler and more correct
-than us computing it ourselves. joint5 is still slaved to keep the end
-effector planar (joint1_to_joint5()), just fed the *solved* joint1 value
-(read back after the IK call) instead of a hand-derived one.
+than us computing it ourselves. With FREE_WRIST (default) joints 4 and 5 are
+solved by the servo's soft-orientation IK too (position first, tool
+orientation only as a preference - see robot_control._solve_soft_ik); the
+older joint5-slaved-to-joint1 scheme (joint1_to_joint5()) is only used when
+FREE_WRIST = False.
 
 The camera frame is flipped horizontally before it ever reaches this module
 (see app.py), so "mirrored"/"rotation" are already in mirror-view terms by
@@ -50,7 +52,7 @@ BOX_Z_RANGE = (-0.15, 0.15)  # meters, lateral
 # workspace, not a substitute for verifying reachability by testing. (Real
 # reachability at the low end also still depends on the arm's own joint
 # limits/self-collision, which nothing here checks - test cautiously.)
-BOX_X_ABS_LIMIT = (0.10, 0.55)
+BOX_X_ABS_LIMIT = (0.20, 0.50)  # was (0.10, 0.55): the arm can't comfortably reach outside ~0.25-0.45 m forward (see README, "Arm posture and wrist calm")
 # The arm is mounted on a 5" platform, so Z=0 (its own base/URDF origin) is
 # 5" = 0.127m above the actual floor - negative height here is expected and
 # needed to let the box reach the floor, not a sign of a bug.
@@ -100,7 +102,9 @@ DEPTH_RANGE_M = 0.5  # real-world hand excursion, in meters, that spans BOX_X's 
 
 # joint6's real URDF limit is ±pi (full wrist-roll range); this is a
 # tighter, comfortable-wrist-twist range mapped onto it.
-ROTATION_RANGE = (-1.4, 1.4)  # radians (~-80deg to +80deg) -> joint6 target
+ROTATION_RANGE = (-0.8, 0.8)  # radians (~+-46deg) -> joint6 target. Was +-1.4; bounded so wrist twist
+                               # can't dominate - see the palm-facing gate below
+ROTATION_DEADBAND = 0.06      # rad of hand twist ignored around neutral (kills twist jitter at rest)
 INVERT_ROTATION = True
 
 # joint5's real limit (+-1.57 rad) is enforced as a defensive clamp in
@@ -117,12 +121,173 @@ GRIPPER_OPEN = 1.8  # widened from 1.2; adjustable live via the settings panel
 GRIPPER_OPEN_MIN = 0.5  # settings-panel slider bounds
 GRIPPER_OPEN_MAX = 3.0
 
-SMOOTHING_ALPHA = 0.5  # EMA factor; lower = smoother but laggier, higher = snappier
+SMOOTHING_ALPHA = 0.5  # legacy EMA factor (EmaSmoother, no longer used by app.py)
+
+# -- hand-signal filtering (One Euro filter, see OneEuroFilter) --------------
+# A fixed-alpha EMA has to trade jitter against lag with one knob. One Euro
+# adapts its cutoff to the signal's speed: nearly still -> low cutoff (kills
+# landmark jitter), moving -> cutoff rises with speed (little lag). It's also
+# time-aware (uses real frame timestamps), so camera frame-rate hiccups don't
+# change the smoothing strength the way a per-frame EMA's would.
+# Channel order everywhere: (palm_x, palm_y, pinch, rotation, ln(hand_scale)).
+# Depth is filtered in log space so a given *relative* size change behaves the
+# same whether the hand is near or far. Lower min_cutoff = steadier at rest;
+# higher beta = less lag during motion. Tune min_cutoff first (at rest), then
+# beta (while moving).
+FILTER_MIN_CUTOFF_HZ = (1.2, 1.2, 1.5, 0.8, 0.6)
+FILTER_BETA = (10.0, 10.0, 6.0, 2.0, 5.0)
+FILTER_D_CUTOFF_HZ = 2.0
+
+# -- robot-side motion shaping (see robot_control.RobotHandle's servo loop) -
+# The camera produces *targets* at ~30 Hz; the servo thread turns them into a
+# smooth 100 Hz command stream: a critically damped follower (no overshoot,
+# continuous velocity) on the Cartesian target, then IK, then per-joint
+# velocity limiting as a safety net.
+SERVO_RATE_HZ = 100.0
+SERVO_SMOOTH_TIME_POS = 0.09     # s; ~time to cover 95% of a step in the target. Bigger = smoother/laggier
+SERVO_SMOOTH_TIME_ANGLE = 0.10   # s; pitch + wrist roll
+SERVO_SMOOTH_TIME_GRIPPER = 0.07
+SERVO_MAX_SPEED_M_S = 0.45       # end-effector speed cap (was ~0.25 m/s via a per-frame clamp)
+SERVO_MAX_ANGLE_SPEED = 2.0      # rad/s cap for pitch / wrist roll targets
+SERVO_MAX_GRIPPER_SPEED = 6.0    # rad/s
+JOINT_MAX_SPEED = 3.0            # rad/s legacy global cap (only the vendor-IK path; see JOINT_MAX_SPEEDS)
+# The vendor's solve_ik has no early exit (always runs max_iter), so the servo
+# uses a small iteration budget, warm-started from its own previous solution -
+# 100 tiny, well-conditioned solves per second rather than 25 huge cold ones.
+# A result is accepted if its residual is under SERVO_IK_ACCEPT_ERR even when
+# not fully converged (the next tick keeps refining from it); above that the
+# target is treated as unreachable and the Cartesian target is held.
+SERVO_IK_MAX_ITER = 8
+SERVO_IK_STEP_SIZE = 0.7
+SERVO_IK_ACCEPT_ERR = 3e-3       # ~3 mm / ~0.003 rad twist error
+USE_VELOCITY_FEEDFORWARD = True # send qd along with q in the MIT command (set False if the arm buzzes)
+
+# -- free wrist (joints 4 and 5) -------------------------------------------
+# Before: IK was asked for a *full* pose (position + orientation rpy=(0,
+# pitch,0)), which pinned joints 4/5 to whatever keeps the tool at that exact
+# orientation, and joint5 was additionally slaved to -joint1 to keep yaw at
+# zero. Both made the wrist stiff and shrank the reachable workspace. With
+# FREE_WRIST the servo's IK treats position as a hard goal and orientation as
+# a weak *preference* (per world axis, below), solving joints 1-5 together so
+# joints 4 and 5 move wherever they're most useful for reaching the target;
+# joint6 (wrist roll) stays driven directly by the hand's twist. Set False to
+# restore the old stiff behaviour (vendor IK + joint5 slaved to joint1).
+# NOTE the URDF limits for joints 4 and 5 are +-1.57 rad (hardware), so that's
+# the most they can ever travel; this just stops software from using less.
+FREE_WRIST = True
+# Orientation preference weights (secondary to position, which is solved first
+# and exactly - orientation only uses the leftover null-space freedom), as world-axis (roll about
+# forward-x, pitch about lateral-y, yaw about vertical-z). 0 = don't care.
+# pitch carries the "reach down -> tilt forward" behaviour; yaw is nearly free
+# (joint1 handles heading); roll about the tool axis is joint6's job.
+WRIST_ORIENT_WEIGHTS = (0.0, 0.3, 0.1)
+FREE_WRIST_IK_MAX_ITER = 12
+FREE_WRIST_IK_DAMPING = 1e-4
+FREE_WRIST_IK_STEP = 0.8
+
+# -- arm posture shaping (joint-space side of the free-wrist IK) ------------
+# Geometry of the B601-RS (from its URDF): at q=0 the arm is folded - the
+# upper arm (joint2->joint3) lies back behind the shoulder and the forearm
+# lies on top of it pointing forward. Raising q2 lifts the upper arm toward
+# vertical (q2 = pi/2) and past it, i.e. leaning FORWARD; raising q3 unfolds
+# the forearm upward. The natural working posture is the folded one: upper arm
+# leaning back, forearm over it. Left alone, a min-norm IK treats all five
+# joints as equally cheap, so it happily swings the light wrist joints (4, 5)
+# through big angles while the heavy shoulder/elbow barely move, and at the
+# edges of a large workspace flips the upper arm forward - which looks
+# jerky and wrong. These make the IK behave like the arm is built:
+#
+# Per-joint movement *cost* in the IK (bigger = that joint moves less to solve
+# a given target): wrist joints are expensive, shoulder/elbow cheap.
+SERVO_JOINT_COST = (1.0, 1.0, 1.0, 6.0, 6.0)
+# Null-space pull toward the ready posture (j1..j5; joint1 toward the target's bearing): used only in the freedom
+# left after position is satisfied, so it can never cost reach - it just picks
+# the "upper arm back, forearm over it" way of reaching, and keeps the wrist
+# near neutral. 0 = no pull.
+SERVO_POSTURE_GAIN = (1.0, 0.6, 0.6, 1.0, 1.0)
+# Joint bounds the IK may use (rad, j1..j5): just the URDF/hardware limits
+# less a small margin (None = URDF), so joints 1-5 have the full travel they
+# need to copy the hand across the whole workspace cube. The only *extra*
+# restriction is the wrist-forward rule below.
+SERVO_JOINT_BOUNDS = (None, (0.02, 3.05), (0.02, 3.05), (-1.50, 1.50), (-1.50, 1.50))
+
+# The one safety rule: joint5's origin must never go behind joint2's - i.e. the
+# wrist may not fold back over the shoulder housing. "Behind" is measured along
+# the arm's heading (the forward axis of the base-yaw frame), so it holds
+# wherever joint1 has swung the arm. WRIST_BEHIND_SHOULDER_MARGIN is how far
+# ahead of joint2 joint5 must stay (m). It applies only to live hand tracking;
+# the move-to-ready / shutdown trajectories and the easter-egg joint moves are
+# not subject to it. (Why this rule: with the arm's real collision meshes, a
+# wrist folded back toward the shoulder is where the links hit each other -
+# see README, "Arm posture and the wrist-forward rule".)
+ENFORCE_WRIST_FORWARD = True
+WRIST_BEHIND_SHOULDER_MARGIN = 0.03   # what the IK aims to keep (soft target)
+WRIST_BEHIND_SHOULDER_HARD = 0.015    # the line that must never be crossed: poses past it are rejected / corrected
+
+# Near-base keep-out: targets closer than this to the base's vertical axis
+# (horizontal radius, m) are pushed radially outward. Inside it the only way to
+# reach is to wrap the wrist tightly around the shoulder - with the real
+# collision meshes the shoulder housing hits the wrist link there, and the
+# wrapped posture is also a trap the IK can't unwind from. Radial, so it holds
+# at any base angle.
+WORKSPACE_MIN_RADIUS = 0.20
+# Hard veto on self-intersection: the IK refuses any solution whose collision
+# meshes (from the URDF) overlap, treating that target as out of reach. Skipped
+# with a warning if the meshes / collision library can't be loaded.
+SELF_COLLISION_VETO = True
+# If the IK has been failing this many servo ticks in a row (it is stranded in
+# a different branch of the arm's solutions), re-solve from the ready posture
+# and switch branch rather than waiting to be rescued.
+IK_RESEED_AFTER_TICKS = 25
+IK_RETREAT_STEP_M = 0.003   # per servo tick (0.3 m/s) the target walks back toward ready while stuck
+# Per-joint speed cap (rad/s) and smoothing time (s), j1..j6. Wrist joints are
+# deliberately slower and softer than the base joints.
+JOINT_MAX_SPEEDS = (2.5, 2.0, 2.5, 1.2, 1.2, 2.5)
+JOINT_SMOOTH_TIMES = (0.05, 0.05, 0.05, 0.09, 0.09, 0.06)
+
+# -- monocular depth assist (see depth_estimation.py / App._update_depth_bias)
+# A Depth Anything V2 model runs in a background thread (~5 Hz on CPU) from the
+# moment the app opens. Hand size alone is a noisy depth cue (it changes with
+# finger curl and wrist tilt, not just distance), so the depth map is used as
+# a slow *correction* to it: a complementary filter where hand size gives the
+# fast, smooth motion and the depth map continuously trims its slow drift.
+DEPTH_ASSIST = True              # live-toggleable from the settings panel
+DEPTH_MODEL_FILE = "depth_anything_v2_small_int8.onnx"   # in models/
+DEPTH_MODEL_URL = ("https://huggingface.co/onnx-community/depth-anything-v2-small/"
+                   "resolve/main/onnx/model_int8.onnx")
+DEPTH_INPUT_WIDTH = 448          # network input width (height follows the camera aspect, multiple of 14). Bigger = slower
+DEPTH_THREADS = 6                # ONNX Runtime CPU threads
+DEPTH_BIAS_GAIN = 0.35           # how much of the (depth - hand-size) disagreement is absorbed per depth frame
+DEPTH_MAX_BIAS = 0.6             # cap on the correction, in ln(inverse-depth) units (~+-45%)
+DEPTH_BG_RATIO = 0.3             # assumed (hand distance at engage)/(background distance); see App._update_depth_bias
+DEPTH_STALE_S = 1.5              # depth older than this stops contributing and the correction relaxes to 0
+DEPTH_OVERLAY_ALPHA = 0.65       # strength of the depth-map overlay when its toggle is on
 
 # -- engage gate: hold right hand in the center zone this long to unlock ----
 LOCK_ZONE_CENTER = (0.5, 0.5)   # normalized image coords
 LOCK_ZONE_RADIUS = 0.12         # normalized; palm must stay within this circle
 LOCK_IN_SECONDS = 3.0
+
+# -- palm-facing gate --------------------------------------------------------
+# The hand has to stay roughly palm-to-camera. The tracker reports
+# palm_facing = |cos(angle between palm normal and camera axis)| (1 = flat to
+# the camera, ~0.87 = 30 deg off, ~0.7 = 45, ~0.5 = 60, 0 = edge-on) and which
+# side of the hand the camera sees. Turned away, the image-plane twist angle,
+# hand size and pinch all become unreliable, which is what used to send the
+# wrist spinning. So:
+#   * engaging needs palm_facing >= PALM_FACING_ENGAGE (and the side seen at
+#     engage becomes "the palm side" for the session);
+#   * wrist twist (joint6) fades to neutral as facing drops from
+#     PALM_FACING_FULL to PALM_FACING_FADE_ZERO - smoothly, no cliff;
+#   * below PALM_FACING_LOST (or with the hand turned over) the arm freezes in
+#     place until the palm comes back above PALM_FACING_RETURN, and after
+#     PALM_AWAY_GRACE_SECONDS it drops to ready like a lost hand.
+PALM_FACING_ENGAGE = 0.80
+PALM_FACING_FULL = 0.85
+PALM_FACING_FADE_ZERO = 0.62
+PALM_FACING_LOST = 0.50
+PALM_FACING_RETURN = 0.65
+PALM_AWAY_GRACE_SECONDS = 1.5
 
 # -- safety: hand moving faster than this (normalized units/sec) while
 # tracking drops the arm back to the ready pose and re-arms the lock gate --
@@ -231,6 +396,46 @@ class EmaSmoother:
         self._state = None
 
 
+def _one_euro_alpha(cutoff, dt: float):
+    """Low-pass smoothing factor for a given cutoff (Hz) and timestep (s)."""
+    tau = 1.0 / (2.0 * math.pi * cutoff)
+    return 1.0 / (1.0 + tau / dt)
+
+
+class OneEuroFilter:
+    """Vector One Euro filter (Casiez et al., CHI 2012) with per-channel
+    min_cutoff/beta. update() takes the sample's timestamp (seconds, any
+    monotonic clock) followed by one value per channel."""
+
+    def __init__(self, min_cutoff, beta, d_cutoff: float = FILTER_D_CUTOFF_HZ):
+        self.min_cutoff = [float(v) for v in min_cutoff]
+        self.beta = [float(v) for v in beta]
+        self.d_cutoff = float(d_cutoff)
+        self.reset()
+
+    def reset(self) -> None:
+        self._t: float | None = None
+        self._x: list[float] | None = None
+        self._dx: list[float] = []
+
+    def update(self, t: float, *values: float) -> tuple[float, ...]:
+        if self._x is None or self._t is None:
+            self._t, self._x = t, [float(v) for v in values]
+            self._dx = [0.0] * len(values)
+            return tuple(self._x)
+        dt = t - self._t
+        if dt <= 1e-4:  # duplicate/out-of-order timestamp: keep state as-is
+            return tuple(self._x)
+        self._t = t
+        a_d = _one_euro_alpha(self.d_cutoff, dt)
+        for i, v in enumerate(values):
+            dx = (v - self._x[i]) / dt
+            self._dx[i] += a_d * (dx - self._dx[i])
+            cutoff = self.min_cutoff[i] + self.beta[i] * abs(self._dx[i])
+            self._x[i] += _one_euro_alpha(cutoff, dt) * (v - self._x[i])
+        return tuple(self._x)
+
+
 def _lerp(t: float, lo: float, hi: float) -> float:
     return lo + t * (hi - lo)
 
@@ -292,9 +497,21 @@ def joint1_to_joint5(joint1_val: float) -> float:
     return float(max(JOINT5_LIMIT[0], min(JOINT5_LIMIT[1], v)))
 
 
+def palm_fade(facing: float) -> float:
+    """0..1 weight for the wrist-twist channel: 1 with the palm facing the
+    camera (>= PALM_FACING_FULL), smoothly down to 0 at PALM_FACING_FADE_ZERO."""
+    t = (facing - PALM_FACING_FADE_ZERO) / max(PALM_FACING_FULL - PALM_FACING_FADE_ZERO, 1e-6)
+    t = max(0.0, min(1.0, t))
+    return t * t * (3.0 - 2.0 * t)
+
+
 def hand_to_joint6(rotation_rad: float) -> float:
-    """rotation_rad is already-smoothed in-plane wrist-twist angle."""
+    """rotation_rad is the already-smoothed (and palm-facing-faded) in-plane
+    wrist-twist angle. A small deadband around neutral is removed (and the
+    remainder re-based so there's no step at its edge), then the result is
+    bounded to ROTATION_RANGE."""
     r = -rotation_rad if INVERT_ROTATION else rotation_rad
+    r = math.copysign(max(0.0, abs(r) - ROTATION_DEADBAND), r)
     return float(max(ROTATION_RANGE[0], min(ROTATION_RANGE[1], r)))
 
 
