@@ -81,7 +81,7 @@ from mapping import (
 )
 from robot_control import RobotHandle, JOINT1_IDX, JOINT6_IDX
 from settings_panel import SettingsPanel, display_hand_label
-from ui_layout import BASE_BORDER_THICKNESS, BASE_STRIPE_WIDTH, SAFE_MARGIN
+from ui_layout import BASE_BORDER_THICKNESS, BASE_STRIPE_WIDTH, SAFE_MARGIN, outlined_text
 
 WINDOW = "reBot Arm - Hand Teleop"
 
@@ -323,8 +323,8 @@ class App:
             ready_forward_offset=mapping.READY_FORWARD_OFFSET,
             ready_raise_offset=mapping.READY_RAISE_OFFSET,
         )
-        # mapping.py has no hardware/URDF access, so the box starts centered
-        # on the arm's *real* ready pose only once we know it.
+        # No-op by default (the box is the hardcoded "good" preset); with
+        # mapping.CENTER_BOX_ON_READY_POSE it centres the box on the ready pose.
         mapping.init_box_defaults(self.robot.ready_pose)
 
         # engage-gate state
@@ -856,11 +856,15 @@ class App:
         if not self.robot.connected or self.engaged or self.shake_phase is not None or self.dance_phase is not None:
             return
         if self.lock_started is not None:
-            progress = min(1.0, (now - self.lock_started) / mapping.LOCK_IN_SECONDS)
+            held = now - self.lock_started
+            progress = min(1.0, held / mapping.LOCK_IN_SECONDS)
+            seconds_left = max(0.0, mapping.LOCK_IN_SECONDS - held)
             color = (0, 255, 255)
+            text = "HOLD STILL"
         else:
-            progress = None
-            color = (0, 200, 0)
+            progress = seconds_left = None
+            color = (60, 255, 60)
+            text = f"PLACE {self.settings.display_hand_label().upper()} HAND HERE"
         # mapping.LOCK_ZONE_CENTER/RADIUS are normalized to the *video*
         # content, not the canvas - anchor to self._video_rect (the video's
         # actual placement within the canvas, set by _compose_canvas) so
@@ -872,7 +876,7 @@ class App:
             y_off + int(mapping.LOCK_ZONE_CENTER[1] * vid_h),
         )
         radius = int(mapping.LOCK_ZONE_RADIUS * vid_h)
-        draw_engage_guide(frame, center, radius, color, progress)
+        draw_engage_guide(frame, center, radius, color, progress, text=text, seconds_left=seconds_left)
 
     def _draw_buttons(self, frame) -> None:
         status_color = (0, 200, 0) if self.robot.connected else (60, 60, 60)
@@ -950,13 +954,13 @@ class App:
                 f"hgt={m2in(self._hgt):+.1f}in pitch={self._pitch:+.3f} "
                 f"joint6={self._j6:+.3f} grip={self._grip:+.3f}{reach_tag}"
             )
-        row_h = self._scale_px(22)
+        row_h = self._scale_px(24)
         # Bottom/left margins are SAFE_MARGIN (clears the border), not a
         # raw small offset - same reasoning as the button row above.
         for i, text in enumerate(lines):
             y = self.frame_h - self._scale_px(SAFE_MARGIN) - (len(lines) - 1 - i) * row_h
-            cv2.putText(frame, text, (self._scale_px(SAFE_MARGIN), y), cv2.FONT_HERSHEY_SIMPLEX,
-                        0.5 * self.ui_scale, (0, 255, 255), max(1, self._scale_px(1)), cv2.LINE_AA)
+            outlined_text(frame, text, (self._scale_px(SAFE_MARGIN), y),
+                          0.5 * self.ui_scale, (0, 255, 255), max(1, self._scale_px(1)))
 
     def _compose_canvas(self, frame: np.ndarray) -> np.ndarray:
         """Fits `frame` (the camera capture, at its own native resolution)

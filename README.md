@@ -290,10 +290,11 @@ Before trusting a freshly set-up machine near people or product:
 - Calibrate the gripper's open/closed range by hand first — see
   `reBotArm_control_py/example/7_arm_ik_control.py`'s `g <pos>` command —
   before trusting the app's default range near real objects.
-- Every `BOX_*` workspace range and the rapid-motion threshold in
-  `mapping.py` are **unverified placeholders** — tighten via the on-screen
-  box editor/settings panel (or `mapping.py` directly) for this specific
-  install.
+- The startup workspace box, invert flags and gripper-open value are the
+  "good" preset tuned on the demo arm, hardcoded in `mapping.py` (see
+  [Startup settings](#startup-settings)). On a different arm or table,
+  check them and tighten via the on-screen box editor/settings panel (or
+  `mapping.py` directly); the rapid-motion threshold is still a placeholder.
 - If an axis moves opposite to what you expect, flip the matching
   `INVERT_*` flag live in the settings panel rather than fighting the
   math.
@@ -628,6 +629,29 @@ that slot, **Load** to apply a slot's saved settings back. Unlike the
 settings/box panels' live edits, presets *are* persisted - to `presets.json`
 next to this file (gitignored) - so they survive between runs.
 
+#### Startup settings
+
+Every launch starts with the tuned **"good"** preset, hardcoded in
+`mapping.py` so it doesn't depend on `presets.json`:
+
+| Setting | Value |
+|---|---|
+| `BOX_X_RANGE` (forward) | 0.304 – 0.426 m (12.0 – 16.8 in) |
+| `BOX_Y_RANGE` (height) | 0.012 – 0.508 m (0.5 – 20.0 in) |
+| `BOX_Z_RANGE` (lateral) | ±0.293 m (±11.5 in) |
+| `INVERT_LATERAL` / `INVERT_HEIGHT` / `INVERT_TILT` / `INVERT_DEPTH` | off / off / off / off |
+| `INVERT_JOINT5` / `INVERT_ROTATION` | on / off |
+| `GRIPPER_OPEN` | 3.0 rad |
+
+The box used to be re-centred on the arm's ready pose at startup; that's
+now off (`CENTER_BOX_ON_READY_POSE = False` in `mapping.py`). To change the
+startup defaults, edit these values in `mapping.py`; saving a preset only
+stores it in a slot.
+
+**Top-right icons** (dark tiles with a label under each, highlighted amber
+when on): **DEPTH**, **PRESETS** (floppy disk), **BOX** (cube) and
+**SETTINGS** (gear), right to left ending at the corner.
+
 The arm sits on a 5" platform, so height (`BOX_Y`) is allowed to go
 negative down to -5in (`BOX_Y_ABS_LIMIT` in `mapping.py`) to reach the
 floor - drag the bottom face down via the box editor to actually use that
@@ -636,14 +660,18 @@ still depends on the arm's own joint limits/self-collision, which isn't
 checked - go slowly the first time you drag it that far.
 
 **Engage gate**: after ENABLE, the arm sits at the ready pose showing a
-green guide circle. Hold the selected hand in it for 3 continuous seconds
-to unlock hand-tracking control. Losing the hand, or moving it too fast,
+green guide circle with a large **"PLACE LEFT/RIGHT HAND HERE"** prompt
+above it (sized and outlined to read from several feet away). Hold the
+selected hand in it for 3 continuous seconds - the prompt switches to
+**"HOLD STILL"** with a big 3-2-1 countdown in the circle - to unlock
+hand-tracking control. Losing the hand, or moving it too fast,
 drops back to the ready pose and re-arms the gate.
 
 ## Before you trust it near people or objects
 
-- Every `BOX_*` range and the gripper open/close radians are **unverified**
-  placeholders - tighten via
+- The startup `BOX_*` ranges and gripper-open value are the "good" preset
+  from the demo arm; the gripper open/close radians are otherwise
+  unverified - re-check on a new install and tighten via
   the box editor / settings panel (or `mapping.py` directly) before
   trusting this near people or objects. Calibrate the gripper by hand first
   with `reBotArm_control_py/example/7_arm_ik_control.py`'s `g <pos>` command.

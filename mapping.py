@@ -41,11 +41,15 @@ from __future__ import annotations
 
 import math
 
-# -- workspace box: overwritten by init_box_defaults() once the arm's real
-# ready pose is known (see app.py); these are just import-time fallbacks.
-BOX_X_RANGE = (0.25, 0.40)  # meters, forward reach
-BOX_Y_RANGE = (0.17, 0.37)  # meters, height
-BOX_Z_RANGE = (-0.15, 0.15)  # meters, lateral
+# -- workspace box: the startup bounds. Hardcoded from the tuned "good"
+# preset (presets.json, saved on the demo arm) so every launch starts with
+# them, presets.json or not. Still adjustable live in the box editor; set
+# CENTER_BOX_ON_READY_POSE = True to go back to a box centred on the arm's
+# ready pose (init_box_defaults).
+BOX_X_RANGE = (0.304, 0.426)   # meters, forward reach
+BOX_Y_RANGE = (0.012, 0.508)   # meters, height
+BOX_Z_RANGE = (-0.293, 0.293)  # meters, lateral
+CENTER_BOX_ON_READY_POSE = False
 
 # Absolute bounds the box editor will not let any face cross, regardless of
 # how it's dragged - a coarse backstop against defining an obviously-broken
@@ -60,7 +64,7 @@ BOX_Y_ABS_LIMIT = (-0.127, 0.55)  # -5in (floor) to +21.7in
 BOX_Z_ABS_LIMIT = (-0.35, 0.35)
 BOX_MIN_SPAN = 0.02  # meters; a face can't be dragged past its opposite face
 
-INVERT_LATERAL = True  # mirrors the person's arm movement (was INVERT_JOINT1)
+INVERT_LATERAL = False  # "good" preset (was True); flip live in the settings panel if lateral feels mirrored
 INVERT_HEIGHT = False
 INVERT_TILT = False
 INVERT_DEPTH = False
@@ -103,9 +107,9 @@ DEPTH_RANGE_M = 0.5  # real-world hand excursion, in meters, that spans BOX_X's 
 # joint6's real URDF limit is ±pi (full wrist-roll range); this is a
 # tighter, comfortable-wrist-twist range mapped onto it.
 ROTATION_RANGE = (-0.8, 0.8)  # radians (~+-46deg) -> joint6 target. Was +-1.4; bounded so wrist twist
-                               # can't dominate - see the palm-facing gate below
+                               # can't dominate
 ROTATION_DEADBAND = 0.06      # rad of hand twist ignored around neutral (kills twist jitter at rest)
-INVERT_ROTATION = True
+INVERT_ROTATION = False  # "good" preset (was True)
 
 # joint5's real limit (+-1.57 rad) is enforced as a defensive clamp in
 # joint1_to_joint5() regardless of how far the *solved* joint1 swings.
@@ -117,7 +121,7 @@ INVERT_JOINT5 = True
 # TODO calibrate: run example/7_arm_ik_control.py's `g <pos>` command by hand
 # to find your gripper's real closed/open radian values before trusting this.
 GRIPPER_CLOSED = 0.0
-GRIPPER_OPEN = 1.8  # widened from 1.2; adjustable live via the settings panel
+GRIPPER_OPEN = 3.0  # "good" preset (was 1.8); adjustable live via the settings panel
 GRIPPER_OPEN_MIN = 0.5  # settings-panel slider bounds
 GRIPPER_OPEN_MAX = 3.0
 
@@ -371,8 +375,12 @@ DANCE_GRIPPER_HIGH = 1.2
 def init_box_defaults(ready_pose: tuple[float, float, float]) -> None:
     """Center the workspace box on the arm's real ready pose. Called once
     from app.py after the arm's kinematics are known (mapping.py can't
-    compute this itself - it has no hardware/URDF access)."""
+    compute this itself - it has no hardware/URDF access). Does nothing
+    unless CENTER_BOX_ON_READY_POSE: by default the hardcoded box above
+    (the tuned "good" preset) is used as-is."""
     global BOX_X_RANGE, BOX_Y_RANGE, BOX_Z_RANGE
+    if not CENTER_BOX_ON_READY_POSE:
+        return
     rx, ry, rz = ready_pose
     BOX_X_RANGE = (rx - 0.08, rx + 0.08)
     BOX_Y_RANGE = (rz - 0.10, rz + 0.10)

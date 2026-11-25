@@ -22,17 +22,16 @@ from __future__ import annotations
 import math
 
 import cv2
+import numpy as np
 
 import mapping
-from ui_layout import SAFE_MARGIN
+from ui_layout import ICON_GAP, ICON_LABEL_H, ICON_SIZE, SAFE_MARGIN, draw_icon_label, draw_icon_tile
 
 BASE_W, BASE_H = 960, 540
 
-ICON_SIZE = 46  # bumped up from 30 - was too small/fiddly to hit reliably
 # SAFE_MARGIN (not a raw small margin): clears app.py's caution-tape border
 # instead of rendering partly underneath it.
 ICON_MARGIN = SAFE_MARGIN
-ICON_GAP = 10  # gap between this icon and the settings gear to its right - not an edge margin, doesn't need to clear the border
 
 PANEL_W, PANEL_H = 360, 250
 PROJ_SCALE = 60  # pixels per unit box-local coordinate ([-1, 1] per axis)
@@ -215,17 +214,21 @@ class BoxEditor:
 
     def _draw_icon(self, frame) -> None:
         x0, y0, x1, y1 = self.icon_box
-        color = (0, 255, 255) if self.open else (200, 200, 200)
+        color = draw_icon_tile(frame, self.icon_box, self.open, self._s)
         cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
-        s = (x1 - x0) * 0.32
-        # tiny isometric cube glyph
-        top = (cx, int(cy - s))
-        left = (int(cx - s * _COS30 * 1.4), int(cy - s * 0.2))
-        right = (int(cx + s * _COS30 * 1.4), int(cy - s * 0.2))
-        bottom = (cx, int(cy + s))
-        for a, b in ((top, left), (top, right), (left, bottom), (right, bottom),
-                     (left, (cx, cy)), (right, (cx, cy)), (top, (cx, cy))):
-            cv2.line(frame, a, b, color, self._s(1), cv2.LINE_AA)
+        r = (x1 - x0) * 0.32
+        # isometric cube: hexagon outline, three inner edges, shaded top face
+        dx, dy = r * _COS30, r * _SIN30
+        top, bot = (cx, int(cy - r)), (cx, int(cy + r))
+        ul, ur = (int(cx - dx), int(cy - dy)), (int(cx + dx), int(cy - dy))
+        ll, lr = (int(cx - dx), int(cy + dy)), (int(cx + dx), int(cy + dy))
+        cv2.fillPoly(frame, [np.array([top, ur, (cx, cy), ul], np.int32)],
+                     tuple(int(c * 0.55) for c in color), cv2.LINE_AA)
+        cv2.polylines(frame, [np.array([top, ur, lr, bot, ll, ul], np.int32)], True, color,
+                      self._s(2), cv2.LINE_AA)
+        for p in (ul, ur, bot):
+            cv2.line(frame, (cx, cy), p, color, self._s(2), cv2.LINE_AA)
+        draw_icon_label(frame, self.icon_box, "BOX", self.open, self.ui_scale)
 
     def _draw_panel(self, frame) -> None:
         x0, y0, x1, y1 = self.panel_box

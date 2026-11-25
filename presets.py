@@ -30,7 +30,7 @@ from pathlib import Path
 import cv2
 
 import mapping
-from ui_layout import SAFE_MARGIN
+from ui_layout import ICON_GAP, ICON_LABEL_H, ICON_SIZE, SAFE_MARGIN, draw_icon_label, draw_icon_tile
 
 PRESETS_PATH = Path(__file__).parent / "presets.json"
 NUM_SLOTS = 3
@@ -41,11 +41,9 @@ MAX_NAME_LEN = 18
 # frame_w/frame_h it's given.
 BASE_W, BASE_H = 960, 540
 
-ICON_SIZE = 46
 # SAFE_MARGIN (not a raw small margin): clears app.py's caution-tape border
 # instead of rendering partly underneath it.
 ICON_MARGIN = SAFE_MARGIN
-ICON_GAP = 10  # gap between this icon and whatever's immediately right of it - not an edge margin, doesn't need to clear the border
 
 PANEL_W = 320
 ROW_H = 46
@@ -275,12 +273,14 @@ class PresetsPanel:
 
     def _draw_icon(self, frame) -> None:
         x0, y0, x1, y1 = self.icon_box
-        color = (0, 255, 255) if self.open else (200, 200, 200)
         s = self._s
-        # simple floppy-disk glyph
-        cv2.rectangle(frame, (x0 + s(5), y0 + s(5)), (x1 - s(5), y1 - s(5)), color, s(2), cv2.LINE_AA)
-        cv2.rectangle(frame, (x0 + s(11), y0 + s(5)), (x1 - s(11), y0 + s(16)), color, -1, cv2.LINE_AA)
-        cv2.rectangle(frame, (x0 + s(10), y1 - s(18)), (x1 - s(10), y1 - s(6)), color, s(1), cv2.LINE_AA)
+        color = draw_icon_tile(frame, self.icon_box, self.open, s)
+        # floppy-disk glyph: solid body, dark label area, shutter on top
+        cv2.rectangle(frame, (x0 + s(10), y0 + s(9)), (x1 - s(10), y1 - s(9)), color, -1, cv2.LINE_AA)
+        cv2.rectangle(frame, (x0 + s(15), y0 + s(9)), (x1 - s(15), y0 + s(19)), (30, 30, 30), -1, cv2.LINE_AA)
+        cv2.rectangle(frame, (x1 - s(22), y0 + s(11)), (x1 - s(18), y0 + s(17)), color, -1, cv2.LINE_AA)
+        cv2.rectangle(frame, (x0 + s(14), y1 - s(21)), (x1 - s(14), y1 - s(12)), (30, 30, 30), -1, cv2.LINE_AA)
+        draw_icon_label(frame, self.icon_box, "PRESETS", self.open, self.scale)
 
     def _draw_panel(self, frame) -> None:
         x0, y0, x1, y1 = self.panel_box

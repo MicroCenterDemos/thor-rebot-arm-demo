@@ -25,11 +25,11 @@ import math
 import cv2
 
 import mapping
-from ui_layout import SAFE_MARGIN
+from ui_layout import ICON_GAP, ICON_LABEL_H, ICON_SIZE, SAFE_MARGIN, draw_icon_label, draw_icon_tile
 
 BASE_W, BASE_H = 960, 540
 
-GEAR_SIZE = 30
+GEAR_SIZE = ICON_SIZE  # same tile size as the other top-right icons (was 30)
 # SAFE_MARGIN (not a raw small margin): clears app.py's caution-tape border
 # instead of rendering partly underneath it.
 GEAR_MARGIN = SAFE_MARGIN
@@ -118,7 +118,7 @@ class SettingsPanel:
 
         px1 = frame_w - gear_margin
         px0 = px1 - panel_w
-        py0 = gy1 + s(8)
+        py0 = gy1 + s(ICON_LABEL_H + 22)  # below the icon labels and the depth status line
         n_rows = 1 + len(TOGGLE_ROWS) + 1  # hand selector + toggles + slider
         py1 = py0 + panel_top_pad + n_rows * row_h + panel_bottom_pad
         self.panel_box = (px0, py0, px1, py1)
@@ -199,20 +199,19 @@ class SettingsPanel:
 
     def _draw_gear(self, frame) -> None:
         x0, y0, x1, y1 = self.gear_box
+        s = self._s
+        color = draw_icon_tile(frame, self.gear_box, self.open, s)
         cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
-        r_outer, r_inner = (x1 - x0) // 2 - self._s(2), (x1 - x0) // 4
-        color = (0, 255, 255) if self.open else (200, 200, 200)
-        thick = self._s(2)
-        cv2.circle(frame, (cx, cy), r_outer, color, thick, cv2.LINE_AA)
-        cv2.circle(frame, (cx, cy), r_inner, color, -1, cv2.LINE_AA)
-        tooth_in, tooth_out = self._s(2), self._s(4)
-        for i in range(8):  # teeth
+        r_body = s(11)
+        # gear: 8 chunky teeth, a solid ring, and a hole in the middle
+        for i in range(8):
             ang = i * (2 * math.pi / 8)
-            x_in = int(cx + (r_outer - self._s(2)) * math.cos(ang))
-            y_in = int(cy + (r_outer - self._s(2)) * math.sin(ang))
-            x_out = int(cx + (r_outer + tooth_out) * math.cos(ang))
-            y_out = int(cy + (r_outer + tooth_out) * math.sin(ang))
-            cv2.line(frame, (x_in, y_in), (x_out, y_out), color, self._s(3), cv2.LINE_AA)
+            ca, sa = math.cos(ang), math.sin(ang)
+            cv2.line(frame, (int(cx + r_body * ca), int(cy + r_body * sa)),
+                     (int(cx + s(16) * ca), int(cy + s(16) * sa)), color, s(6), cv2.LINE_AA)
+        cv2.circle(frame, (cx, cy), r_body, color, -1, cv2.LINE_AA)
+        cv2.circle(frame, (cx, cy), s(5), (30, 30, 30), -1, cv2.LINE_AA)
+        draw_icon_label(frame, self.gear_box, "SETTINGS", self.open, self.scale)
 
     def _draw_panel(self, frame) -> None:
         x0, y0, x1, y1 = self.panel_box
@@ -236,7 +235,7 @@ class SettingsPanel:
 
         for label, attr in TOGGLE_ROWS:
             box = self.toggle_boxes[attr]
-            row_y = box[1] + self._s(4)
+            row_y = box[3] - self._s(6)  # baseline level with the ON/OFF pill
             cv2.putText(frame, label, (x0 + self._s(12), row_y), cv2.FONT_HERSHEY_SIMPLEX,
                         0.48 * self.scale, (220, 220, 220), self._s(1), cv2.LINE_AA)
             self._draw_pill(frame, box, getattr(mapping, attr))

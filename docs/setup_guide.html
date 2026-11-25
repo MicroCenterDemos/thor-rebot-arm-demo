@@ -1390,9 +1390,11 @@ motorbridge-cli scan --vendor robstride --transport socketcan \
         <code>reBotArm_control_py/example/7_arm_ik_control.py</code>'s
         <code>g &lt;pos&gt;</code> command — before trusting the app's
         default gripper range near real objects.</li>
-      <li>Every <code>BOX_*</code> workspace range and the rapid-motion
-        threshold in <code>mapping.py</code> are placeholders — tighten
-        them via the on-screen box editor / settings panel (or edit
+      <li>The app starts with the tuned "good" preset (workspace box,
+        invert flags, gripper-open 3.0) hardcoded in
+        <code>mapping.py</code>; the rapid-motion threshold is still a
+        placeholder. On a different arm or table, check and tighten them
+        via the on-screen box editor / settings panel (or edit
         <code>mapping.py</code> directly) for this specific install
         before it runs unsupervised near people or product.</li>
       <li>If any axis moves opposite to what you expect, flip the

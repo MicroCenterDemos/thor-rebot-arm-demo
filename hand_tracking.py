@@ -372,7 +372,18 @@ def _finger_extension(P: np.ndarray, wrist_idx: int, tip_idx: int, pip_idx: int)
     return float(np.linalg.norm(P[tip_idx] - wrist) / (np.linalg.norm(P[pip_idx] - wrist) + 1e-6))
 
 
-_ENGAGE_GUIDE_TEXT = "hold here"
+_ENGAGE_GUIDE_TEXT = "PLACE HAND HERE"
+
+
+def _outlined(frame, text, org, scale, color, thick):
+    cv2.putText(frame, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0),
+                thick + max(3, thick), cv2.LINE_AA)
+    cv2.putText(frame, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, color, thick, cv2.LINE_AA)
+
+
+def _fit_scale(text: str, scale: float, thick: int, max_w: int) -> float:
+    (tw, _), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, thick)
+    return scale if tw <= max_w else scale * max_w / tw
 
 
 def draw_engage_guide(
@@ -381,37 +392,48 @@ def draw_engage_guide(
     radius_px: int,
     color: tuple[int, int, int],
     progress: float | None = None,
+    text: str = _ENGAGE_GUIDE_TEXT,
+    seconds_left: float | None = None,
 ) -> None:
-    """Draws the engage-zone guide: a target circle (optionally with a
-    progress ring while the 3s hold is counting) plus "hold hand here to
-    start" centered on it, in the given color. Plain instruction text
-    rather than a hand-shaped icon: a specific finger pose there read as
-    "match this exact gesture" to people trying it, when all the zone
-    actually asks for is any part of the configured hand held still inside
-    the circle - and text sidesteps having to mirror/redraw the icon for
-    the left-hand vs. right-hand setting."""
+    """Draws the engage-zone guide: a target circle (with a progress ring
+    while the hold is counting), a big outlined prompt above it (e.g.
+    "PLACE LEFT HAND HERE", or "HOLD STILL" while counting), and the
+    seconds remaining as a large number inside the circle.
+
+    Sized for reading from a few metres away: the prompt is about 1/3 of
+    the circle's diameter tall, with a black outline so it reads over any
+    background. Plain instruction text rather than a hand-shaped icon: a
+    specific finger pose there read as "match this exact gesture" to people
+    trying it, when all the zone actually asks for is the configured hand
+    held still inside the circle."""
     cx, cy = center_px
-    cv2.circle(frame_bgr, (cx, cy), radius_px, color, 2, cv2.LINE_AA)
+    h, w = frame_bgr.shape[:2]
+    ring = max(2, radius_px // 25)
+    cv2.circle(frame_bgr, (cx, cy), radius_px, (0, 0, 0), ring + 4, cv2.LINE_AA)
+    cv2.circle(frame_bgr, (cx, cy), radius_px, color, ring, cv2.LINE_AA)
     if progress is not None:
+        pr = radius_px + ring * 3
         cv2.ellipse(
-            frame_bgr, (cx, cy), (radius_px + 10, radius_px + 10), 0,
+            frame_bgr, (cx, cy), (pr, pr), 0,
             -90, -90 + 360 * max(0.0, min(1.0, progress)),
-            (0, 255, 255), 5, cv2.LINE_AA,
+            (0, 255, 255), ring * 3, cv2.LINE_AA,
         )
 
-    font = cv2.FONT_HERSHEY_SIMPLEX
-    # Sized off the circle's own radius (which already scales with
-    # ui_scale via LOCK_ZONE_RADIUS * video height - see app.py's
-    # _draw_gate_guide) rather than a fixed constant, so this stays
-    # proportional to the zone circle at any window size.
-    font_scale = max(0.35, min(0.75, radius_px / 190.0))
-    thickness = max(1, round(font_scale * 2.2))
-    (tw, th), _ = cv2.getTextSize(_ENGAGE_GUIDE_TEXT, font, font_scale, thickness)
-    cv2.putText(
-        frame_bgr, _ENGAGE_GUIDE_TEXT,
-        (cx - tw // 2, cy + th // 2),
-        font, font_scale, color, thickness, cv2.LINE_AA,
-    )
+    # Prompt above the circle. Scale follows the circle (which already
+    # follows the window size), capped so it never runs off the screen.
+    thick = max(2, radius_px // 22)
+    scale = _fit_scale(text, radius_px / 60.0, thick, int(w * 0.9))
+    (tw, th), base = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, thick)
+    ty = cy - radius_px - ring * 4 - base - th // 3
+    ty = max(th + 4, ty)
+    _outlined(frame_bgr, text, (cx - tw // 2, ty), scale, color, thick)
+
+    if seconds_left is not None:
+        num = str(max(1, int(np.ceil(seconds_left))))
+        nthick = max(3, radius_px // 14)
+        nscale = radius_px / 30.0
+        (nw, nh), _ = cv2.getTextSize(num, cv2.FONT_HERSHEY_SIMPLEX, nscale, nthick)
+        _outlined(frame_bgr, num, (cx - nw // 2, cy + nh // 2), nscale, (0, 255, 255), nthick)
 
 
 def draw_landmarks(frame_bgr: np.ndarray, obs: HandObservation) -> None:

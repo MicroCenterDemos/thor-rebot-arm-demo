@@ -13,12 +13,10 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-from ui_layout import SAFE_MARGIN
+from ui_layout import ICON_GAP, ICON_LABEL_H, ICON_SIZE, SAFE_MARGIN, draw_icon_label, draw_icon_tile, outlined_text
 
 BASE_W, BASE_H = 960, 540
-ICON_SIZE = 46
 ICON_MARGIN = SAFE_MARGIN
-ICON_GAP = 10
 
 
 def _point_in_box(px, py, box) -> bool:
@@ -55,18 +53,17 @@ class DepthToggle:
     def draw(self, frame, status: str) -> None:
         x0, y0, x1, y1 = self.icon_box
         s = self._s
-        border = (0, 255, 255) if self.on else (200, 200, 200)
+        draw_icon_tile(frame, self.icon_box, self.on, s)
         # "depth" glyph: four bars stepping from near (warm, tall) to far (cool, short)
         n = len(_RAMP)
-        pad = s(7)
+        pad = s(9)
         bw = max(2, (x1 - x0 - 2 * pad) // n)
         for i, col in enumerate(_RAMP):
             bx0 = x0 + pad + i * bw
-            top = y0 + s(8) + i * s(6)
-            cv2.rectangle(frame, (bx0, top), (bx0 + bw - s(2), y1 - s(8)), col, -1, cv2.LINE_AA)
-        cv2.rectangle(frame, (x0, y0), (x1, y1), border, s(2), cv2.LINE_AA)
-        cv2.putText(frame, "DEPTH", (x0 + s(2), y1 + s(14)), cv2.FONT_HERSHEY_SIMPLEX,
-                    0.38 * self.scale, border, max(1, s(1)), cv2.LINE_AA)
+            top = y0 + s(9) + i * s(6)
+            cv2.rectangle(frame, (bx0, top), (bx0 + bw - s(2), y1 - s(9)), col, -1, cv2.LINE_AA)
+        draw_icon_label(frame, self.icon_box, "DEPTH", self.on, self.scale)
         if self.on and status:
-            cv2.putText(frame, status, (x0 - s(150), y1 + s(30)), cv2.FONT_HERSHEY_SIMPLEX,
-                        0.38 * self.scale, (0, 255, 255), max(1, s(1)), cv2.LINE_AA)
+            (tw, _), _ = cv2.getTextSize(status, cv2.FONT_HERSHEY_SIMPLEX, 0.38 * self.scale, max(1, s(1)))
+            outlined_text(frame, status, (x1 - tw, y1 + s(ICON_LABEL_H + 13)),
+                          0.38 * self.scale, (0, 220, 255), max(1, s(1)))
