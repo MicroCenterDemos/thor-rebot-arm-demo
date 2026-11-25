@@ -35,8 +35,7 @@
 #                           git URL (https://... or git@...) or a local
 #                           path (e.g. a mounted USB drive). REQUIRED the
 #                           first time you run this on a new machine -
-#                           this repo has no public git remote as of this
-#                           writing, so there's no safe default to guess.
+#                           e.g. https://github.com/MicroCenterDemos/thor-rebot-arm-demo.git
 #                           See the setup guide's "Getting the app code
 #                           onto a new machine" section for options.
 #   REBOT_HAND_TELEOP_DIR   Where the app ends up. Default: ~/rebot_hand_teleop
@@ -44,6 +43,13 @@
 #                           goes. Default: ~/rebotarm_ros2
 #   MINIFORGE_DIR           Where to install conda, if not already
 #                           installed. Default: ~/miniforge3
+#   SKIP_WILOR              Set to 1 to skip the GPU hand model (PyTorch,
+#                           Ultralytics, ~2.6 GB WiLoR download); the app
+#                           then uses MediaPipe on the CPU.
+#   SKIP_KEEP_AWAKE         Set to 1 to leave Ubuntu's screen-blank/lock and
+#                           auto-suspend settings alone (by default they're
+#                           turned off so the demo never sleeps - see
+#                           keep_awake.sh).
 #   SKIP_CAN_SETUP          Set to 1 to skip the udev/systemd CAN steps
 #                           (e.g. testing on a machine with no adapter
 #                           plugged in yet, or a non-systemd-networkd host
@@ -134,6 +140,42 @@ log "Installing/updating the pip-only packages into handteleop (mediapipe, onnxr
 ok "pip packages installed"
 
 # ---------------------------------------------------------------------------
+# 2b. GPU hand model: PyTorch (CUDA) + Ultralytics, for WiLoR (wilor_hand/)
+# ---------------------------------------------------------------------------
+# The default hand tracker is WiLoR, a 3D hand model run on the GPU (stays
+# accurate when the palm turns away from the camera; ~60-80 fps on a Jetson
+# Thor). Non-fatal: if any of this fails the app falls back to MediaPipe on
+# the CPU automatically and says so in its HUD. SKIP_WILOR=1 skips it.
+#   - torch: NVIDIA/PyTorch's CUDA 13 wheels (aarch64 SBSA builds run on Thor).
+#   - ultralytics: only its model code is used (the YOLO hand detector is
+#     rebuilt from it). Installed with --no-deps because its requirements
+#     pull in opencv-python, which would shadow opencv-contrib-python's cv2.
+if [ "${SKIP_WILOR:-0}" = "1" ]; then
+    log "Skipping the GPU hand model (SKIP_WILOR=1) - the app will use MediaPipe"
+elif ! command -v nvidia-smi >/dev/null 2>&1; then
+    warn "No NVIDIA GPU driver found (nvidia-smi) - skipping the GPU hand model; the app will use MediaPipe."
+else
+    log "Installing PyTorch (CUDA) + Ultralytics for the WiLoR hand model"
+    if "$CONDA_BIN" run -n handteleop python -c "import numpy, torch; assert torch.cuda.is_available()" >/dev/null 2>&1; then
+        ok "PyTorch with CUDA already installed"
+    else
+        "$CONDA_BIN" run -n handteleop python -m pip install --quiet torch torchvision \
+            --index-url https://download.pytorch.org/whl/cu130 \
+            || warn "PyTorch install failed - the app will use MediaPipe."
+    fi
+    "$CONDA_BIN" run -n handteleop python -m pip install --quiet --no-deps "ultralytics==8.4.218" \
+        && "$CONDA_BIN" run -n handteleop python -m pip install --quiet \
+            polars requests ultralytics-thop "ultralytics-platform==0.1.121" nvidia-ml-py \
+        || warn "Ultralytics install failed - the app will use MediaPipe."
+    # numpy first: on Jetson, torch's bundled BLAS breaks a numpy imported after it.
+    if "$CONDA_BIN" run -n handteleop python -c "import numpy, torch, ultralytics.nn.tasks; assert torch.cuda.is_available()" >/dev/null 2>&1; then
+        ok "PyTorch sees the GPU"
+    else
+        warn "PyTorch can't use the GPU here - the app will use MediaPipe."
+    fi
+fi
+
+# ---------------------------------------------------------------------------
 # 3. The vendored reBotArm_control_py checkout
 # ---------------------------------------------------------------------------
 log "Checking for the vendored robot-control library"
@@ -205,7 +247,7 @@ if [ -d "$REBOT_HAND_TELEOP_DIR/.git" ] || [ -f "$REBOT_HAND_TELEOP_DIR/app.py" 
     ok "$REBOT_HAND_TELEOP_DIR already present"
 else
     src="${REBOT_HAND_TELEOP_SRC:-}"
-    [ -n "$src" ] || die "REBOT_HAND_TELEOP_DIR ($REBOT_HAND_TELEOP_DIR) doesn't exist yet, and REBOT_HAND_TELEOP_SRC isn't set, so there's nowhere to get the app code from. Set REBOT_HAND_TELEOP_SRC to either a git URL (e.g. your team's private remote) or a local path (e.g. a mounted USB drive with a copy of this repo) and re-run. See the setup guide's 'Getting the app code onto a new machine' section."
+    [ -n "$src" ] || die "REBOT_HAND_TELEOP_DIR ($REBOT_HAND_TELEOP_DIR) doesn't exist yet, and REBOT_HAND_TELEOP_SRC isn't set, so there's nowhere to get the app code from. Set REBOT_HAND_TELEOP_SRC to either a git URL (e.g. https://github.com/MicroCenterDemos/thor-rebot-arm-demo.git) or a local path (e.g. a mounted USB drive with a copy of this repo) and re-run. See the setup guide's 'Getting the app code onto a new machine' section."
     if [ -d "$src" ]; then
         log "Copying app code from local path $src"
         cp -r "$src" "$REBOT_HAND_TELEOP_DIR"
@@ -229,6 +271,23 @@ if (cd "$REBOT_HAND_TELEOP_DIR" && "$CONDA_BIN" run -n handteleop --no-capture-o
     ok "depth model present"
 else
     warn "Couldn't download the depth model (no internet?). Not fatal - re-run this script online, or the app will try again on launch; until then it uses hand size alone for depth."
+fi
+
+# ---------------------------------------------------------------------------
+# 4c. WiLoR hand model files (~2.6 GB download -> ~1.4 GB on disk)
+# ---------------------------------------------------------------------------
+# Downloads the WiLoR checkpoint, its YOLO hand detector and MANO hand model
+# from Hugging Face and converts them (safely - no unrestricted unpickling)
+# into models/wilor/. Not committed to the repo (size + licensing: WiLoR's
+# weights are research/non-commercial, MANO has its own license). Non-fatal:
+# without them the app uses MediaPipe.
+if [ "${SKIP_WILOR:-0}" != "1" ] && command -v nvidia-smi >/dev/null 2>&1; then
+    log "Fetching + converting the WiLoR hand model (large download, be patient)"
+    if (cd "$REBOT_HAND_TELEOP_DIR" && "$CONDA_BIN" run -n handteleop --no-capture-output python -m wilor_hand.setup_weights); then
+        ok "WiLoR model files ready"
+    else
+        warn "Couldn't set up the WiLoR model files (no internet / no torch?). Not fatal - re-run this script online; until then the app uses MediaPipe."
+    fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -271,6 +330,22 @@ EOF
 fi
 
 # ---------------------------------------------------------------------------
+# 5b. Never sleep: no screen blank/dim/lock, no suspend (keep_awake.sh)
+# ---------------------------------------------------------------------------
+# A store demo sits with nobody touching the keyboard or mouse - hand motion
+# in front of the camera isn't input to the OS - so stock Ubuntu would blank
+# and lock the screen after 5 min and suspend the Thor soon after. This turns
+# that off for good (GNOME settings + masked systemd sleep targets + a logind
+# drop-in). Undo with: ./keep_awake.sh --undo
+if [ "${SKIP_KEEP_AWAKE:-0}" = "1" ]; then
+    log "Skipping keep-awake setup (SKIP_KEEP_AWAKE=1)"
+else
+    log "Disabling screen blanking, screen lock and suspend (needs sudo)"
+    bash "$REBOT_HAND_TELEOP_DIR/keep_awake.sh" \
+        || warn "keep_awake.sh reported a problem - check with: $REBOT_HAND_TELEOP_DIR/keep_awake.sh --status"
+fi
+
+# ---------------------------------------------------------------------------
 # 6. One-click launcher
 # ---------------------------------------------------------------------------
 log "Writing the launcher script and desktop icon"
@@ -294,6 +369,16 @@ fi
 if [ ! -s "$REBOT_HAND_TELEOP_DIR/models/depth_anything_v2_small_int8.onnx" ]; then
     "$CONDA_BIN" run -n handteleop --no-capture-output python depth_estimation.py --download \\
         || echo "[launcher] couldn't fetch the depth model - continuing without depth assist"
+fi
+# The GPU hand model (WiLoR) is a ~2.6 GB download, too big to fetch at
+# launch: just say how to get it. The app uses MediaPipe until it's there.
+if [ ! -s "$REBOT_HAND_TELEOP_DIR/models/wilor/wilor_fp16.pt" ] && command -v nvidia-smi >/dev/null 2>&1; then
+    echo "[launcher] WiLoR hand model not installed - using MediaPipe. To install it, re-run install.sh (or: python -m wilor_hand.setup_weights)."
+fi
+# Re-assert "never blank/lock/sleep" for this desktop session (no sudo;
+# install.sh did the system-wide part). Set KEEP_AWAKE=0 to skip.
+if [ "\${KEEP_AWAKE:-1}" = "1" ] && [ -x "$REBOT_HAND_TELEOP_DIR/keep_awake.sh" ]; then
+    "$REBOT_HAND_TELEOP_DIR/keep_awake.sh" --user >/dev/null 2>&1 || true
 fi
 
 source "$MINIFORGE_DIR/etc/profile.d/conda.sh" 2>/dev/null || true
@@ -344,4 +429,9 @@ Next steps (see the full setup guide for details/pictures):
        $LAUNCHER
      The depth-assist model loads in the background at startup; the DEPTH box
      (top right, left of the save icon) toggles the colorized depth map.
+     The HUD's "model:" shows the hand tracker in use (wilor = GPU 3D hand
+     model, mediapipe = CPU fallback); the app takes ~10 s to load WiLoR.
+  5. The screen no longer blanks/locks and the machine never suspends (step 5b);
+     check with  $REBOT_HAND_TELEOP_DIR/keep_awake.sh --status  (masked sleep
+     targets fully apply after a reboot).
 EOF

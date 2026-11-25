@@ -131,13 +131,15 @@ adapter                 │ CAN · 1,000,000 bps
 
 `install.sh`, in the repo root, is the whole software setup in one
 idempotent script: conda + the `handteleop` environment, the vendored
-`reBotArm_control_py` control library, the app code itself, the CAN
-adapter's auto-naming (udev + systemd-networkd), and a one-click desktop
+`reBotArm_control_py` control library, the app code itself, PyTorch (CUDA)
+and the WiLoR GPU hand model (~2.6 GB download), the depth model, the CAN
+adapter's auto-naming (udev + systemd-networkd), "never sleep" power
+settings for the kiosk (`keep_awake.sh`), and a one-click desktop
 launcher. Safe to re-run any time — it only fills in what's missing.
 
 ```bash
 # First time on a new machine, point at your code source:
-export REBOT_HAND_TELEOP_SRC=git@github.com:your-org/rebot_hand_teleop.git
+export REBOT_HAND_TELEOP_SRC=https://github.com/MicroCenterDemos/thor-rebot-arm-demo.git
 # or: export REBOT_HAND_TELEOP_SRC=/media/usb/rebot_hand_teleop
 
 cd rebot_hand_teleop
@@ -146,10 +148,12 @@ cd rebot_hand_teleop
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `REBOT_HAND_TELEOP_SRC` | — | Required on a fresh machine — a git URL or local path for this app's code (it has no public remote as of this writing). |
+| `REBOT_HAND_TELEOP_SRC` | — | Required on a fresh machine — a git URL (this repo: `https://github.com/MicroCenterDemos/thor-rebot-arm-demo.git`) or a local path for this app's code. |
 | `REBOT_HAND_TELEOP_DIR` | `~/rebot_hand_teleop` | Where the app ends up. |
 | `REBOTARM_ROS2_DIR` | `~/rebotarm_ros2` | Where the vendored control-library checkout goes. |
 | `MINIFORGE_DIR` | `~/miniforge3` | Where conda gets installed, if missing. |
+| `SKIP_WILOR` | `0` | Set to `1` to skip the GPU hand model (PyTorch, Ultralytics, WiLoR download); the app then uses MediaPipe on the CPU. |
+| `SKIP_KEEP_AWAKE` | `0` | Set to `1` to leave Ubuntu's screen-blank/lock/suspend settings alone (by default they're turned off — see [Keeping the demo awake](#keeping-the-demo-awake)). |
 | `SKIP_CAN_SETUP` | `0` | Set to `1` to skip the udev/systemd CAN steps (e.g. adapter not plugged in yet). |
 
 There's deliberately no `.exe` — this is a Linux/Jetson (ARM64) box. The
@@ -162,8 +166,9 @@ installer shortcut.
   your shell) yourself once if you want `conda activate` in new terminals.
   The generated launcher doesn't need this — it calls conda by full path.
 - **Fails with no `REBOT_HAND_TELEOP_SRC` set** — expected on a brand new
-  machine; this repo has no git remote configured, so there's no safe
-  default to guess. Set it to a private remote or a local/USB path.
+  machine (the script doesn't guess). Set it to
+  `https://github.com/MicroCenterDemos/thor-rebot-arm-demo.git` or a
+  local/USB copy of the repo.
 - **`robot_control.py` connects to the wrong user's home directory** —
   this used to be hardcoded to one machine's `/home/andy/...` and broke
   everywhere else. It now defaults to `~/rebotarm_ros2/...` for whoever
@@ -181,6 +186,43 @@ installer shortcut.
   If you only changed app code (no new dependency), a plain `git pull` is
   enough — the desktop launcher always runs whatever's on disk, no
   rebuild step.
+
+#### Keeping the demo awake
+
+Hand motion in front of the camera isn't keyboard/mouse input, so stock
+Ubuntu would dim and blank the monitor and lock the screen after 5 minutes,
+then suspend the Thor. `install.sh` (step 5b) runs `keep_awake.sh`, which
+turns all of that off permanently:
+
+- **GNOME (per user, no sudo):** screen blank delay `0` (never), screen lock
+  off, idle dim off, automatic suspend `nothing` on AC and battery.
+- **X11 (this session):** `xset s off s noblank -dpms` — screensaver and
+  monitor power-saving off.
+- **System (sudo):** `systemctl mask` on `sleep`, `suspend`, `hibernate`,
+  `hybrid-sleep` and `suspend-then-hibernate` targets, so nothing (GNOME,
+  the login screen, a power-menu click) can suspend the machine, plus a
+  logind drop-in (`/etc/systemd/logind.conf.d/90-rebot-demo-keep-awake.conf`)
+  with `IdleAction=ignore` and the suspend/hibernate keys ignored.
+
+The launcher re-applies the no-sudo part every time the app starts
+(`KEEP_AWAKE=0 ./run_hand_teleop.sh` skips it), so a settings change made by
+hand gets undone at the next launch.
+
+```bash
+./keep_awake.sh            # apply everything (asks for sudo)
+./keep_awake.sh --status   # show what's currently set
+./keep_awake.sh --undo     # back to Ubuntu's defaults
+```
+
+**Debug:**
+- **Screen still blanks.** Run `./keep_awake.sh --status` from a terminal on
+  the Thor's own desktop (over SSH there's no desktop session to change).
+  `idle-delay` should be `uint32 0` and X11 should say `DPMS is Disabled`.
+- **The monitor itself goes to standby.** Some monitors have their own
+  "auto power off / eco" timer in their on-screen menu that ignores the
+  computer; turn it off there.
+- **Masked targets** take full effect after a reboot (logind isn't
+  restarted live, since that would end the desktop session).
 
 ### 4. Verify CAN comms
 
@@ -232,6 +274,7 @@ failure.
 conda activate handteleop
 python app.py                # default camera index 0
 python app.py --camera 1     # if your webcam isn't /dev/video0
+python app.py --hand-model mediapipe   # force the CPU hand tracker (default: auto = WiLoR on the GPU)
 ```
 
 (Or just use the desktop icon / `./run_hand_teleop.sh`, which also does a
@@ -280,8 +323,12 @@ The hand maps 1:1 onto an adjustable **workspace box** (drag its edges via
 the cube icon, upper right — see `box_editor.py`). Box axes are this app's
 own convention: `BOX_X` = forward reach, `BOX_Y` = height, `BOX_Z` = lateral.
 
-- Hand X (mirrored) → lateral position within `BOX_Z`
-- Hand Y → height within `BOX_Y`; the bottom of the range also tilts the
+Position comes from your **wrist** — it's roughly the point the hand turns
+around, so turning or tilting the palm barely moves it (the palm centre,
+~8 cm out, swings around when you do).
+
+- Wrist X (mirrored) → lateral position within `BOX_Z`
+- Wrist Y → height within `BOX_Y`; the bottom of the range also tilts the
   end effector forward, proportional to how close to the bottom - like
   reaching down for something on a table
 - Hand depth → forward reach within `BOX_X` (closer hand = more reach). Depth
@@ -289,9 +336,8 @@ own convention: `BOX_X` = forward reach, `BOX_Y` = height, `BOX_Z` = lateral.
   see [Monocular depth assist](#monocular-depth-assist). Self-calibrates on
   every engage; nothing to set.
 - Hand rotation (in-plane wrist twist) → **joint6** (wrist roll; not part
-  of the box). Bounded to ±0.8 rad (~46°) with a small deadband, and only
-  trusted while your palm faces the camera — see
-  [Keep your palm to the camera](#keep-your-palm-to-the-camera)
+  of the box). Bounded to ±0.8 rad (~46°) with a small deadband — see
+  [Palm orientation doesn't matter](#palm-orientation-doesnt-matter)
 - Thumb–index pinch → **gripper** open/close
 
 joint1 (base yaw) is *not* commanded directly: with lateral a real
@@ -316,27 +362,96 @@ instead of being pinned at its −1.57 stop. Inside the default box the two
 solutions coincide (the old orientation demand was already satisfiable there),
 so don't expect the arm to look different near the middle.
 
-### Keep your palm to the camera
+### Hand model: WiLoR on the GPU
 
-Hand size, pinch and especially the in-plane twist angle are only reliable
-while the palm faces the camera; turned edge-on, the twist estimate goes
-wild (it used to send the wrist spinning). So the app measures **palm
-facing** each frame — `|cos|` of the angle between the palm's normal (from
-MediaPipe's metric 3D landmarks) and the camera axis: 1.0 flat to the camera,
-~0.87 at 30° off, ~0.7 at 45°, ~0.5 at 60°, 0 edge-on — plus which side of
-the hand the camera sees (it flips when the hand turns over, whatever the
-handedness label says, so no left/right-hand assumptions). Thresholds are in
-`mapping.py` (`PALM_FACING_*`):
+The default tracker is [WiLoR](https://github.com/rolpotamias/WiLoR) (CVPR
+2025): a YOLO hand detector plus a ViT-H network that fits a full 3D MANO
+hand mesh to each hand. Because it reconstructs the whole hand in 3D, it
+stays accurate edge-on and from the back of the hand — the poses where
+MediaPipe's landmarks jitter, swap fingers or drop out, which is what made
+the arm "bug out" when the palm turned away. Code: `wilor_hand/`
+(network re-implemented for inference only; no `timm`/`smplx`/`chumpy`).
 
-- **Engage:** the 3-second hold only counts while facing ≥ 0.80 (the circle
-  says "palm to camera - hold here"). The visible side at that moment is
-  remembered as the palm side for the session.
-- **Twist fade:** joint6 follows your wrist twist at full strength above 0.85
-  facing and fades smoothly to neutral by 0.62. No cliff.
-- **Palm away:** below 0.50 (or with the hand turned over) the arm freezes in
-  place ("turn palm to camera, holding…"), resumes above 0.65 (hysteresis, so
-  it can't chatter), and after `PALM_AWAY_GRACE_SECONDS` (1.5 s) drops to
-  ready like a lost hand. The live value shows in the HUD as `palm: 0.93`.
+How it runs in real time (`wilor_hand/pipeline.py`):
+- The 3D model runs every frame on one 256×256 crop of the tracked hand,
+  fp16 ViT + CUDA graph: ~9 ms of GPU time (it's bound by streaming the
+  1.3 GB of weights, so that's near the Thor's floor); ~12.5 ms per frame
+  end to end at 1080p.
+- The crop follows the hand's own keypoints from the previous frame. The
+  detector runs separately in a background thread on its own CUDA stream
+  (`WILOR_DETECT_HZ`, 10 Hz) to confirm/label the track, find new hands and
+  re-anchor a box that drifted — so it never lands on the per-frame path.
+  When the detector misses a hand it just had (edge-on poses), the track
+  coasts on its keypoints for `WILOR_COAST_S`.
+- Measured on the Thor: tracker alone 80 fps flat out, 60 fps paced with
+  p95 15 ms; whole app with a hand in view 44 fps inline, 63–67 fps
+  pipelined (below).
+- **60 fps needs a 60 fps camera.** The Logitech Brio 100 on this unit
+  tops out at 30 fps (1080p MJPG); the app requests `CAMERA_FPS` (60) and
+  takes what it gets. With a 30 fps camera the app now runs at the
+  camera's full 30 (it was 15 before: see the capture-buffer note below).
+- **Pipelined tracking** (`PIPELINE_TRACKING`, default `auto`): tracking
+  (~13 ms) plus drawing (~10 ms) don't fit in 16.7 ms back to back, so with
+  a camera ≥ 45 fps the app tracks frame *k* on a worker thread while
+  drawing frame *k−1* — throughput max(track, draw) for one frame of
+  latency. At 30 fps both fit in one frame time, so it stays off (the
+  console prints which one it picked).
+- `auto` falls back to MediaPipe (CPU) if PyTorch can't see a GPU or the
+  model files are missing; the HUD shows `model: wilor` / `model:
+  mediapipe` and the reason. `HAND_MODEL` in `mapping.py` or
+  `--hand-model` forces one.
+- Left/right: the detector's raw label on the mirrored frame matches
+  MediaPipe's raw label (checked on the same image), so the settings
+  panel's hand selection works the same with either.
+- Model files (`models/wilor/`, gitignored) come from
+  `python -m wilor_hand.setup_weights` (`install.sh` runs it): downloads
+  ~2.6 GB from Hugging Face (`warmshao/WiLoR-mini`) and converts to
+  ~1.35 GB. Nothing downloaded is unpickled unrestricted — the checkpoint
+  and detector load with `torch.load(weights_only=True)` (the detector's
+  class references mapped to inert placeholders, the network rebuilt from
+  Ultralytics' source), and MANO through an allow-list unpickler.
+- **Licensing:** WiLoR's weights are released for non-commercial research
+  use, and the MANO hand model has its own license
+  (https://mano.is.tue.mpg.de/license.html). Check both fit how this demo
+  is used before deploying it; `--hand-model mediapipe` (Apache-2.0) is the
+  alternative.
+- Jetson quirks handled in code: import `numpy` before `torch` (torch's
+  bundled NVPL BLAS otherwise breaks numpy), `cudnn.benchmark` off (it
+  re-tunes for 1.5 s on every new input shape), and OpenCV's thread count
+  restored after importing Ultralytics (which sets it to 1 app-wide).
+
+**Camera capture fix:** `CAP_PROP_BUFFERSIZE` was 1, and with a single V4L2
+buffer every frame that arrives while it's being read is dropped — exactly
+half the camera's rate. That (not MediaPipe) was the old ~15 fps ceiling.
+It's 2 now; staleness was never an issue since `camera.LatestFrameGrabber`
+always serves the newest frame.
+
+### Palm orientation doesn't matter
+
+Turn, tilt or flip your hand however you like: the end effector follows the
+hand's **position**, nothing else. Every cue is computed so palm orientation
+can't leak into it (`hand_tracking.HandTracker.process`):
+
+- **Depth** — 2D hand size shrinks when the palm turns away
+  (foreshortening), which used to read as "hand moved back". Now distance is
+  `f/Z` from a least-squares fit of each rigid palm segment's pixel length
+  against its length in the hand's metric 3D keypoints (WiLoR's MANO fit,
+  or MediaPipe's world landmarks) *projected onto the image plane* — the
+  same physical distance gives the same value however the palm is turned.
+  (Falls back to 2D size if no 3D keypoints are available.)
+- **Gripper** — thumb–index distance measured in 3D, relative to the hand's
+  3D size, so rotating the hand doesn't open or close it.
+- **joint6** — the palm's flat (in-image-plane) rotation. When the fingers
+  point at the camera that angle is meaningless, so below
+  `ROTATION_MIN_CONF` (hand axis < 50% in the image plane) the last good
+  value is held instead of followed.
+- **Same hand, any label** — hand trackers often relabel a hand Left↔Right when
+  its back faces the camera. While engaged the tracker follows the hand by
+  position continuity instead of by label, so that's no longer a "hand lost".
+
+There is no palm-away freeze or drop to ready anymore; only actually losing
+the hand (for `TRACKING_LOSS_GRACE_SECONDS`) does that. `palm:` in the HUD is
+informational.
 
 ### Arm posture and wrist calm
 
@@ -408,17 +523,19 @@ for the same reason.
 
 ```
 camera thread ──► newest frame + capture timestamp          (camera.py)
-main thread   ──► MediaPipe landmarks ──► One-Euro filter ──► goal (30 Hz)
+main thread   ──► WiLoR 3D hand (GPU) ──► One-Euro filter ──► goal (camera rate, up to 60 Hz)
+                  (detector thread, 10 Hz, confirms/labels the hand track)
                                                                 │
 servo thread (100 Hz, robot_control.py) ◄───────────────────────┘
    critically damped Cartesian follower  →  warm-started IK  →  per-joint rate limit
    →  MIT position + velocity feed-forward  →  vendor control loop
 ```
 
-- **Hand tracking** (`hand_tracking.py`): geometry in pixel space (so hand size
-  and wrist angle aren't skewed by the 16:9 frame), palm = centroid of 5
-  points, hand size = mean of 4 wrist→knuckle lengths, handedness-label
-  flicker on a stationary hand is ignored.
+- **Hand tracking** (`hand_tracking.py`): WiLoR or MediaPipe back end, then
+  the same geometry for both — in pixel space (so nothing is skewed by the
+  16:9 frame), wrist = control point, orientation-invariant depth/pinch/twist
+  from the 3D keypoints, and the tracked hand followed by position while
+  engaged.
 - **Filtering** (`mapping.OneEuroFilter`): steady when the hand is still,
   low-lag when it moves; runs on real capture timestamps. Depth is filtered
   in log space.
@@ -555,7 +672,8 @@ drops back to the ready pose and re-arms the gate.
 |---|---|
 | `app.py` | OpenCV GUI: camera feed, wireframe overlay, buttons, engage gate, depth fusion + overlay, main loop |
 | `camera.py` | background camera reader: always yields the newest frame + its capture timestamp |
-| `hand_tracking.py` | MediaPipe Tasks HandLandmarker wrapper (pixel-space geometry, palm centroid, handedness-flicker guard) + skeleton drawing |
+| `hand_tracking.py` | hand tracker front end: WiLoR (GPU) or MediaPipe back end, orientation-invariant geometry, wrist control point, follow-by-position, skeleton drawing |
+| `wilor_hand/` | WiLoR 3D hand model: `model.py` (ViT-H + refinement + MANO, inference only), `pipeline.py` (threaded YOLO detector + keypoint-following crops + CUDA graph), `setup_weights.py` (download + safe conversion) |
 | `depth_estimation.py` | background monocular depth (Depth Anything V2 Small, ONNX): model download/load, inference thread, hand pop-out sampling, colorized map |
 | `mapping.py` | hand → box-relative Cartesian/joint targets, One-Euro filter, and every tunable (filter, servo, free-wrist, depth) |
 | `robot_control.py` | wraps Seeed's `reBotArm_control_py`: enable/disable/e-stop/zero/clear-faults, plus the 100 Hz servo thread (smoothing → free-wrist IK → rate limits → MIT setpoints) behind `update_arm_target()` |
@@ -570,9 +688,11 @@ drops back to the ready pose and re-arms the gate.
 | `diagnostics/diagnose_joint4.py` | isolated single-joint torque test |
 | `docs/setup_guide.html` | illustrated field manual — store-floor quick start *and* full technician setup |
 | `docs/visual_guide.html` | picture-only store-floor walkthrough |
-| `models/hand_landmarker.task` | MediaPipe hand landmark model bundle |
+| `models/hand_landmarker.task` | MediaPipe hand landmark model bundle (fallback tracker) |
+| `models/wilor/` | WiLoR + detector + MANO files — **not committed** (gitignored, ~1.35 GB); created by `python -m wilor_hand.setup_weights` / `install.sh` |
 | `models/depth_anything_v2_small_int8.onnx` | depth model — **not committed** (gitignored); downloaded by `install.sh` / the launcher / first run |
-| `run_hand_teleop.sh` | launcher (generated by `install.sh`): best-effort `onnxruntime` + depth-model check, then starts the app |
+| `run_hand_teleop.sh` | launcher (generated by `install.sh`): best-effort `onnxruntime` + depth-model check, a note if the WiLoR files are missing, re-applies `keep_awake.sh --user`, then starts the app |
+| `keep_awake.sh` | disables screen blank/dim/lock and system suspend so the kiosk never sleeps (`--status`, `--undo`) — see [Keeping the demo awake](#keeping-the-demo-awake) |
 
 Uses the `handteleop` conda env (Python 3.12, conda-forge Pinocchio —
 kept separate from the ROS2-coupled `rebot` env to avoid a numpy/pinocchio

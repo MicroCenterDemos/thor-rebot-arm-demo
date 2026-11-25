@@ -61,6 +61,7 @@ import collections
 import functools
 import math
 import sys
+import threading
 import time
 
 import cv2
@@ -150,8 +151,56 @@ def draw_caution_border(frame: np.ndarray, thickness: int, stripe_width: int) ->
     _fill_caution_rect(frame, w - t, 0, w, h, stripe_width)
 
 
+class TrackingWorker:
+    """Runs HandTracker.process on its own thread, one frame at a time, so
+    tracking frame k overlaps drawing frame k-1 (see App.run's pipelined
+    mode). submit() then wait() strictly alternate."""
+
+    def __init__(self, tracker: HandTracker):
+        self._tracker = tracker
+        self._cv = threading.Condition()
+        self._job = None
+        self._result = None
+        self._pending = False
+        self._error: BaseException | None = None
+        threading.Thread(target=self._loop, name="tracking", daemon=True).start()
+
+    def submit(self, frame, want_handedness, follow) -> None:
+        with self._cv:
+            self._job = (frame, want_handedness, follow)
+            self._pending = True
+            self._cv.notify_all()
+
+    def wait(self):
+        """Result of the last submit() (None if nothing was submitted)."""
+        with self._cv:
+            if not self._pending and self._result is None:
+                return None
+            self._cv.wait_for(lambda: not self._pending)
+            if self._error is not None:
+                err, self._error = self._error, None
+                raise err
+            res, self._result = self._result, None
+            return res
+
+    def _loop(self) -> None:
+        while True:
+            with self._cv:
+                self._cv.wait_for(lambda: self._job is not None)
+                frame, want, follow = self._job
+                self._job = None
+            try:
+                res = self._tracker.process(frame, want_handedness=want, follow=follow)
+                err = None
+            except BaseException as e:  # noqa: BLE001 - re-raised on the main thread
+                res, err = None, e
+            with self._cv:
+                self._result, self._error, self._pending = res, err, False
+                self._cv.notify_all()
+
+
 class App:
-    def __init__(self, camera_index: int):
+    def __init__(self, camera_index: int, hand_model: str | None = None):
         self.cap = cv2.VideoCapture(camera_index)
         if not self.cap.isOpened():
             raise RuntimeError(
@@ -160,14 +209,16 @@ class App:
                 "or pass a different --camera index."
             )
         self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-        self.cap.set(cv2.CAP_PROP_FPS, 30)
-        # Default V4L2 capture queues a few frames deep; if our loop ever
-        # falls slightly behind the camera, read() then hands back a stale
-        # buffered frame instead of the current one, and that lag compounds
-        # every frame it can't catch up. Pin the queue to 1 so read() always
-        # returns the newest frame available. (Silently ignored by backends
-        # that don't support it - harmless either way.)
-        self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        # Ask for the configured rate (60 by default); a camera that can't do
+        # it just delivers its own max (the Brio 100 here: 30).
+        self.cap.set(cv2.CAP_PROP_FPS, mapping.CAMERA_FPS)
+        # Two driver buffers, not one: with a single V4L2 buffer every frame
+        # that arrives while it's being dequeued is dropped, which measured
+        # as exactly HALF the camera's rate (15 fps from a 30 fps webcam).
+        # Staleness isn't a concern either way - camera.LatestFrameGrabber
+        # reads continuously in its own thread and always serves the newest
+        # frame.
+        self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 2)
 
         # Request capture at the real display's resolution - a webcam that
         # actually supports it gives hand-tracking more detail to work with.
@@ -242,7 +293,13 @@ class App:
         # day-to-day. A single wrong hand in frame still reports correctly
         # (matches_target=False) with num_hands=1; you just can't see both
         # hands debugged at once anymore.
-        self.tracker = HandTracker(num_hands=1)
+        self.tracker = HandTracker(num_hands=1, backend=hand_model or mapping.HAND_MODEL)
+        # Pipelined tracking (mapping.PIPELINE_TRACKING): decided once the
+        # camera's real frame rate is known - see run().
+        self._track_worker: TrackingWorker | None = None
+        self._pipeline_decided = mapping.PIPELINE_TRACKING in ("on", "off")
+        self._held = None                  # (frame, t_frame) waiting for its tracking result
+        self._cam_t0, self._cam_n = None, 0
         # Monocular depth model: loads (and, on a machine that skipped
         # install.sh, downloads) in its own thread right now, so the window
         # is up immediately and depth simply starts contributing once ready.
@@ -255,12 +312,11 @@ class App:
         self._depth_fresh_t = 0.0
         self._lnrho_hist: collections.deque = collections.deque(maxlen=90)  # (t, filtered ln hand_scale)
         self._prev_frame_t: float | None = None
-        # palm-facing gate (see mapping.PALM_FACING_*): smoothed facing, which
-        # side of the hand faced the camera at engage, and hysteresis state.
+        # palm facing (HUD only now - palm orientation no longer gates
+        # anything; see hand_tracking's orientation-invariant geometry) and
+        # the last twist reading taken while the hand axis was in view.
         self._facing = 1.0
-        self._palm_side = 0
-        self._palm_ok = True
-        self._palm_issue = False
+        self._last_good_rot = 0.0
         self._legend = cv2.applyColorMap(np.linspace(255, 0, 120, dtype=np.uint8).reshape(-1, 1), cv2.COLORMAP_TURBO)
         self.smoother = OneEuroFilter(mapping.FILTER_MIN_CUTOFF_HZ, mapping.FILTER_BETA)
         self.robot = RobotHandle(
@@ -413,7 +469,6 @@ class App:
         self._depth_bias = self._depth_bias_applied = 0.0
         self._lnrho_hist.clear()
         self._prev_frame_t = None
-        self._palm_ok, self._palm_issue = True, False
         self._fwd = 0.0
         self._lat = 0.0
         self._hgt = 0.0
@@ -531,8 +586,7 @@ class App:
         if not self.engaged:
             in_zone = (
                 obs.present and obs.matches_target
-                and mapping.in_lock_zone(*obs.palm_xy_norm)
-                and self._facing >= mapping.PALM_FACING_ENGAGE  # palm to the camera, or the hold doesn't count
+                and mapping.in_lock_zone(*obs.wrist_xy_norm)
             )
             if in_zone:
                 if self.lock_started is None:
@@ -552,7 +606,7 @@ class App:
                 if elapsed >= mapping.LOCK_IN_SECONDS:
                     self.engaged = True
                     self.lock_started = None
-                    self._palm_side, self._palm_ok, self._palm_issue = obs.palm_side, True, False
+                    self._last_good_rot = obs.rotation_rad
                     self.smoother.reset()
                     self.prev_xy = None
                     # Auto-calibrated depth origin (see mapping.
@@ -577,20 +631,10 @@ class App:
             return False
 
         # -- engaged: following the hand --
-        palm_issue = False
-        if obs.present and obs.matches_target:
-            # Palm-away gate with hysteresis: lost below PALM_FACING_LOST or
-            # when the hand has turned over (the visible side differs from
-            # the one at engage); back only above PALM_FACING_RETURN.
-            side_ok = self._palm_side == 0 or obs.palm_side in (0, self._palm_side)
-            if self._palm_ok:
-                if self._facing < mapping.PALM_FACING_LOST or not side_ok:
-                    self._palm_ok = False
-            elif self._facing > mapping.PALM_FACING_RETURN and side_ok:
-                self._palm_ok = True
-            palm_issue = not self._palm_ok
-        self._palm_issue = palm_issue
-        if not (obs.present and obs.matches_target) or palm_issue:
+        # Palm orientation deliberately does NOT gate tracking: position,
+        # depth and pinch are orientation-invariant (hand_tracking.process),
+        # so turning the palm away just keeps following the hand.
+        if not (obs.present and obs.matches_target):
             # Don't instantly bail to READY on a single dropped/mislabeled
             # frame - MediaPipe misses a frame here and there (motion blur,
             # a finger occluding the palm, a borderline handedness flicker)
@@ -600,9 +644,7 @@ class App:
             # once the gap outlasts TRACKING_LOSS_GRACE_SECONDS.
             if self.hand_lost_since is None:
                 self.hand_lost_since = now
-            elif now - self.hand_lost_since >= (
-                mapping.PALM_AWAY_GRACE_SECONDS if palm_issue else mapping.TRACKING_LOSS_GRACE_SECONDS
-            ):
+            elif now - self.hand_lost_since >= mapping.TRACKING_LOSS_GRACE_SECONDS:
                 self._return_to_ready()
             return False
         if self.hand_lost_since is not None:
@@ -618,12 +660,16 @@ class App:
 
         # One Euro filter on (x, y, pinch, rotation, ln(scale)) - depth in
         # log space so a given relative size change filters the same near or far.
+        # Twist: only trusted while the hand's axis lies mostly in the image
+        # plane; with the fingers pointing at the camera the in-plane angle
+        # is noise, so the last good reading is held (no spin, no snap).
+        if obs.rotation_conf >= mapping.ROTATION_MIN_CONF:
+            self._last_good_rot = obs.rotation_rad
         x, y, p, rot, log_scale = self.smoother.update(
-            t_frame, *obs.palm_xy_norm, obs.pinch_norm, obs.rotation_rad,
+            t_frame, *obs.wrist_xy_norm, obs.pinch_norm, self._last_good_rot,  # the wrist drives position
             math.log(max(obs.hand_scale, 1e-6)),
         )
         self._lnrho_hist.append((t_frame, log_scale))
-        rot *= mapping.palm_fade(self._facing)  # twist estimate fades out as the palm turns away
         scale = math.exp(log_scale + self._update_depth_bias(t_frame, now))
         if self.prev_xy is not None and self.prev_t is not None:
             speed = mapping.hand_speed(self.prev_xy, (x, y), t_frame - self.prev_t)
@@ -864,8 +910,6 @@ class App:
             return f"...rock on? hold still... {held:.1f}/{mapping.ROCK_HOLD_SECONDS:.1f}s"
         if self.engaged:
             if self.hand_lost_since is not None:
-                if self._palm_issue:
-                    return "TRACKING (turn palm to camera, holding...)"
                 return "TRACKING (hand lost, holding...)"
             if self.rapid_move_since is not None:
                 return "TRACKING (fast move, holding...)"
@@ -893,8 +937,9 @@ class App:
             hand_str = "no"
             scale_str = ""
         lines = [
-            f"FPS: {fps:4.1f}   hand: {hand_str}{scale_str}",
+            f"FPS: {fps:4.1f}   model: {self.tracker.backend}   hand: {hand_str}{scale_str}",
             f"{self._depth_status()}   state: {self._state_str(now)}"
+            + (f"   [{self.tracker.backend_note}]" if self.tracker.backend_note else "")
             + (f"   ERROR: {self.robot.last_error}" if self.robot.last_error else ""),
         ]
         if has_target:
@@ -979,7 +1024,40 @@ class App:
                     continue
                 frame = cv2.flip(frame, 1)  # mirror, per requested X-axis mapping
 
-                obs = self.tracker.process(frame, want_handedness=self.settings.want_handedness)
+                if not self._pipeline_decided:
+                    # auto: pipeline only when the camera is fast enough that
+                    # tracking + drawing in series can't keep up with it
+                    # (> ~45 fps); at 30 fps they fit in one frame time and
+                    # pipelining would only add a frame of latency.
+                    self._cam_n += 1
+                    if self._cam_t0 is None:
+                        self._cam_t0 = t_frame
+                    elif t_frame - self._cam_t0 > 1.5:
+                        cam_fps = (self._cam_n - 1) / (t_frame - self._cam_t0)
+                        self._pipeline_decided = True
+                        if cam_fps >= 45:
+                            self._track_worker = TrackingWorker(self.tracker)
+                        print(f"[app] camera {cam_fps:.0f} fps -> tracking "
+                              f"{'pipelined' if self._track_worker else 'inline'}")
+                elif mapping.PIPELINE_TRACKING == "on" and self._track_worker is None:
+                    self._track_worker = TrackingWorker(self.tracker)
+
+                if self._track_worker is not None:
+                    # Pipelined: hand this frame to the tracking thread, and
+                    # draw/control the *previous* frame with its (now
+                    # finished) result - throughput = max(track, draw)
+                    # instead of their sum, for one frame of latency.
+                    prev_obs = self._track_worker.wait()
+                    self._track_worker.submit(frame, self.settings.want_handedness, self.engaged)
+                    held, self._held = self._held, (frame, t_frame)
+                    if held is None or prev_obs is None:
+                        cv2.waitKey(1)
+                        continue
+                    frame, t_frame = held
+                    obs = prev_obs
+                else:
+                    obs = self.tracker.process(frame, want_handedness=self.settings.want_handedness,
+                                               follow=self.engaged)
 
                 # Depth model: hand it the newest frame whenever it's idle
                 # (~5 Hz) - it runs entirely in its own thread. Done before
@@ -1078,10 +1156,13 @@ class App:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--camera", type=int, default=0, help="cv2 VideoCapture index")
+    parser.add_argument("--hand-model", choices=("auto", "wilor", "mediapipe"), default=None,
+                        help="hand tracker: wilor (GPU 3D hand model), mediapipe (CPU), "
+                             "auto = wilor if available (default: mapping.HAND_MODEL)")
     args = parser.parse_args()
 
     try:
-        App(args.camera).run()
+        App(args.camera, args.hand_model).run()
     except RuntimeError as e:
         print(f"[fatal] {e}", file=sys.stderr)
         sys.exit(1)

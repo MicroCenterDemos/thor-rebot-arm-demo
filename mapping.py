@@ -268,26 +268,28 @@ LOCK_ZONE_CENTER = (0.5, 0.5)   # normalized image coords
 LOCK_ZONE_RADIUS = 0.12         # normalized; palm must stay within this circle
 LOCK_IN_SECONDS = 3.0
 
-# -- palm-facing gate --------------------------------------------------------
-# The hand has to stay roughly palm-to-camera. The tracker reports
-# palm_facing = |cos(angle between palm normal and camera axis)| (1 = flat to
-# the camera, ~0.87 = 30 deg off, ~0.7 = 45, ~0.5 = 60, 0 = edge-on) and which
-# side of the hand the camera sees. Turned away, the image-plane twist angle,
-# hand size and pinch all become unreliable, which is what used to send the
-# wrist spinning. So:
-#   * engaging needs palm_facing >= PALM_FACING_ENGAGE (and the side seen at
-#     engage becomes "the palm side" for the session);
-#   * wrist twist (joint6) fades to neutral as facing drops from
-#     PALM_FACING_FULL to PALM_FACING_FADE_ZERO - smoothly, no cliff;
-#   * below PALM_FACING_LOST (or with the hand turned over) the arm freezes in
-#     place until the palm comes back above PALM_FACING_RETURN, and after
-#     PALM_AWAY_GRACE_SECONDS it drops to ready like a lost hand.
-PALM_FACING_ENGAGE = 0.80
-PALM_FACING_FULL = 0.85
-PALM_FACING_FADE_ZERO = 0.62
-PALM_FACING_LOST = 0.50
-PALM_FACING_RETURN = 0.65
-PALM_AWAY_GRACE_SECONDS = 1.5
+# -- hand tracking model -------------------------------------------------------
+# "auto": WiLoR 3D hand model on the GPU if PyTorch+CUDA and its model files
+# are present (python -m wilor_hand.setup_weights), else MediaPipe on CPU.
+# Force one with "wilor" / "mediapipe" (or app.py --hand-model).
+HAND_MODEL = "auto"
+WILOR_DET_CONF = 0.3       # YOLO hand-detector confidence threshold
+WILOR_DETECT_HZ = 10.0     # background hand-detector rate (confirms/labels tracks, finds new hands); every frame the crop follows the hand's own keypoints
+WILOR_COAST_S = 0.5        # keep tracking on keypoints this long when the detector misses a hand it had (edge-on poses)
+CAMERA_FPS = 60            # requested capture rate; the camera delivers what it can
+# Overlap tracking of frame k with drawing of frame k-1 on a worker thread:
+# needed to reach ~60 fps (tracking ~13 ms + drawing ~10 ms don't fit in
+# 16.7 ms back to back), at the cost of one frame of latency. "auto" turns
+# it on only if the camera actually delivers >= 45 fps; "on" / "off" force.
+PIPELINE_TRACKING = "auto"
+
+# -- wrist twist confidence ---------------------------------------------------
+# Palm orientation no longer gates tracking (position, depth and pinch are
+# orientation-invariant - see hand_tracking.process). The one cue that does
+# break is the in-plane twist when the fingers point at the camera, so below
+# this share of the hand axis lying in the image plane the last good twist is
+# held instead of followed. (~0.5 = axis tilted 60 deg toward the camera.)
+ROTATION_MIN_CONF = 0.5
 
 # -- safety: hand moving faster than this (normalized units/sec) while
 # tracking drops the arm back to the ready pose and re-arms the lock gate --
@@ -497,16 +499,8 @@ def joint1_to_joint5(joint1_val: float) -> float:
     return float(max(JOINT5_LIMIT[0], min(JOINT5_LIMIT[1], v)))
 
 
-def palm_fade(facing: float) -> float:
-    """0..1 weight for the wrist-twist channel: 1 with the palm facing the
-    camera (>= PALM_FACING_FULL), smoothly down to 0 at PALM_FACING_FADE_ZERO."""
-    t = (facing - PALM_FACING_FADE_ZERO) / max(PALM_FACING_FULL - PALM_FACING_FADE_ZERO, 1e-6)
-    t = max(0.0, min(1.0, t))
-    return t * t * (3.0 - 2.0 * t)
-
-
 def hand_to_joint6(rotation_rad: float) -> float:
-    """rotation_rad is the already-smoothed (and palm-facing-faded) in-plane
+    """rotation_rad is the already-smoothed in-plane
     wrist-twist angle. A small deadband around neutral is removed (and the
     remainder re-based so there's no step at its edge), then the result is
     bounded to ROTATION_RANGE."""

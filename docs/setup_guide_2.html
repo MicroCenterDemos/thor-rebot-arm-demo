@@ -711,7 +711,7 @@
     <h3>What you're building</h3>
     <p>
       The kiosk app (<code>rebot_hand_teleop</code>) is a standalone
-      OpenCV/MediaPipe program that talks to the arm through Seeed's
+      OpenCV + GPU hand-tracking (WiLoR, with MediaPipe as fallback) program that talks to the arm through Seeed's
       low-level Python control library — <strong>not</strong> through the
       full ROS2 workspace. That matters: it means you do <em>not</em>
       need to install ROS2, build the <code>rebotarm_ros2</code> colcon
@@ -999,6 +999,19 @@ cd ~/Downloads/thor-rebot-arm-demo-main
         small MediaPipe hand model), so this step needs internet once. It is
         non-fatal: the launcher and the app both retry, and without the model
         the app just uses hand size alone for depth.</li>
+      <li><strong>Installs the GPU hand model</strong> &mdash; PyTorch with
+        CUDA (NVIDIA's CUDA&nbsp;13 wheels, which run on the Thor) and
+        Ultralytics (installed without its <code>opencv-python</code>
+        dependency, which would clash with <code>opencv-contrib-python</code>),
+        then downloads the WiLoR 3D hand model (~2.6&nbsp;GB from Hugging Face)
+        and converts it into <code>models/wilor/</code> (~1.35&nbsp;GB) with
+        <code>python -m wilor_hand.setup_weights</code>. WiLoR keeps tracking
+        accurate when the palm turns away from the camera and runs at
+        60&nbsp;fps+ on the Thor. Non-fatal: without it the app falls back to
+        MediaPipe on the CPU (the HUD shows <code>model: mediapipe</code>).
+        <span class="env-var-name">SKIP_WILOR=1</span> skips it. Note WiLoR's
+        weights are licensed for non-commercial research use and the MANO hand
+        model has its own license &mdash; check both before deploying.</li>
       <li><strong>Clones the vendored control library</strong> —
         <code>rebotarm_ros2</code> and, inside it,
         <code>third_party/reBotArm_control_py</code> — without building
@@ -1024,6 +1037,18 @@ cd ~/Downloads/thor-rebot-arm-demo-main
         <span class="env-var-name">SKIP_CAN_SETUP=1</span> only on a
         non-systemd-networkd host. It does <em>not</em> install the PCAN
         kernel driver &mdash; that's <a href="#tech-pcan">Section 7</a>.</li>
+      <li><strong>Keeps the demo awake</strong> (needs <code>sudo</code>)
+        &mdash; runs <code>keep_awake.sh</code>: the monitor never blanks or
+        dims, the screen never locks, and the Thor never suspends (GNOME
+        idle/lock/suspend settings off, X11 DPMS off, systemd sleep targets
+        masked, logind told to ignore idleness). A hand waving at the camera
+        isn't keyboard/mouse input, so without this Ubuntu would blank the
+        screen after 5&nbsp;minutes. Check with
+        <code>./keep_awake.sh --status</code>, undo with
+        <code>./keep_awake.sh --undo</code>; the launcher re-applies the
+        screen settings on every start. If the screen still goes dark, check
+        the monitor's own on-screen menu for an eco / auto-off timer.
+        <span class="env-var-name">SKIP_KEEP_AWAKE=1</span> skips it.</li>
       <li><strong>Writes <code>run_hand_teleop.sh</code></strong> and a
         <strong>desktop icon</strong> ("reBot Arm Teleop") that activates
         the env and launches the app — this is the icon store staff
@@ -1053,6 +1078,8 @@ cd ~/Downloads/thor-rebot-arm-demo-main
           <tr><td class="mono">REBOT_HAND_TELEOP_DIR</td><td class="mono">~/rebot_hand_teleop</td><td>Where the app ends up.</td></tr>
           <tr><td class="mono">REBOTARM_ROS2_DIR</td><td class="mono">~/rebotarm_ros2</td><td>Where the vendored control library checkout goes.</td></tr>
           <tr><td class="mono">MINIFORGE_DIR</td><td class="mono">~/miniforge3</td><td>Where conda gets installed, if missing.</td></tr>
+          <tr><td class="mono">SKIP_WILOR</td><td class="mono">0</td><td>Set to <code>1</code> to skip the GPU hand model (PyTorch + WiLoR download); the app then uses MediaPipe.</td></tr>
+          <tr><td class="mono">SKIP_KEEP_AWAKE</td><td class="mono">0</td><td>Set to <code>1</code> to leave Ubuntu's screen-blank/lock/suspend settings alone.</td></tr>
           <tr><td class="mono">SKIP_CAN_SETUP</td><td class="mono">0</td><td>Set to <code>1</code> to skip the udev/systemd steps.</td></tr>
         </tbody>
       </table>
@@ -1420,7 +1447,8 @@ git pull
         <tbody>
           <tr><td class="mono">app.py</td><td>Main GUI: camera feed, buttons, engage gate, depth fusion + overlay, control loop</td></tr>
           <tr><td class="mono">camera.py</td><td>Background camera reader: always the newest frame, with its capture time</td></tr>
-          <tr><td class="mono">hand_tracking.py</td><td>MediaPipe HandLandmarker wrapper + skeleton/guide drawing</td></tr>
+          <tr><td class="mono">hand_tracking.py</td><td>Hand tracker front end: WiLoR (GPU, default) or MediaPipe (CPU fallback), wrist control point, orientation-invariant geometry, skeleton/guide drawing</td></tr>
+          <tr><td class="mono">wilor_hand/</td><td>WiLoR 3D hand model: network (<code>model.py</code>), real-time pipeline with background detector (<code>pipeline.py</code>), download + safe conversion (<code>setup_weights.py</code>)</td></tr>
           <tr><td class="mono">depth_estimation.py</td><td>Monocular depth (Depth Anything V2 Small, ONNX) in a background thread; model download</td></tr>
           <tr><td class="mono">mapping.py</td><td>Hand → box-relative Cartesian/joint targets, One-Euro smoothing, engage-gate tuning, and every servo / free-wrist / depth tunable</td></tr>
           <tr><td class="mono">robot_control.py</td><td>Wraps <code>reBotArm_control_py</code>: enable/disable/e-stop/zero, plus the 100&nbsp;Hz servo thread (smoothing, free-wrist IK, rate limits)</td></tr>
@@ -1428,9 +1456,11 @@ git pull
           <tr><td class="mono">depth_panel.py</td><td>The DEPTH box (top right): toggles the colorized depth-map overlay</td></tr>
           <tr><td class="mono">install.sh</td><td>One-shot machine setup — see Section 6</td></tr>
           <tr><td class="mono">CAN_SETUP.md</td><td>Deep CAN troubleshooting reference</td></tr>
-          <tr><td class="mono">models/hand_landmarker.task</td><td>MediaPipe model bundle (committed to the repo, no separate download)</td></tr>
+          <tr><td class="mono">models/hand_landmarker.task</td><td>MediaPipe model bundle, the fallback tracker (committed to the repo, no separate download)</td></tr>
+          <tr><td class="mono">models/wilor/</td><td>WiLoR hand model files &mdash; <em>not</em> committed (~1.35&nbsp;GB); created by <code>install.sh</code> / <code>python -m wilor_hand.setup_weights</code></td></tr>
           <tr><td class="mono">models/depth_anything_v2_small_int8.onnx</td><td>Depth model &mdash; <em>not</em> committed; fetched by <code>install.sh</code>, the launcher, or on first run</td></tr>
-          <tr><td class="mono">run_hand_teleop.sh</td><td>Launcher (generated by <code>install.sh</code>): checks <code>onnxruntime</code> + the depth model, then starts the app</td></tr>
+          <tr><td class="mono">run_hand_teleop.sh</td><td>Launcher (generated by <code>install.sh</code>): checks <code>onnxruntime</code> + the depth model, re-applies the no-sleep screen settings, then starts the app</td></tr>
+          <tr><td class="mono">keep_awake.sh</td><td>Stops the screen blanking/locking and the Thor suspending (<code>--status</code>, <code>--undo</code>)</td></tr>
         </tbody>
       </table>
     </div>

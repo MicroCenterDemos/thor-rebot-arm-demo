@@ -7,3 +7,4 @@ models/*.onnx
 models/*.part
 # generated per machine by install.sh (absolute paths)
 run_hand_teleop.sh
+models/wilor/

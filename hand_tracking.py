@@ -1,8 +1,20 @@
-"""Webcam hand tracking via MediaPipe Tasks HandLandmarker.
+"""Webcam hand tracking: WiLoR 3D hand model on the GPU (default), with
+MediaPipe Tasks HandLandmarker as the automatic fallback.
+
+Backends (HandTracker(backend=...), app.py --hand-model):
+  * "wilor": YOLO hand detector + WiLoR (ViT-H + MANO) on CUDA - see
+    wilor_hand/. Full 3D hand mesh fit, stays accurate for edge-on and
+    back-of-hand poses where MediaPipe's landmarks break down. ~10-16 ms
+    per frame on Jetson Thor.
+  * "mediapipe": the original CPU tracker.
+  * "auto" (default): wilor if PyTorch+CUDA+model files are present, else
+    mediapipe, with the reason printed and shown in the HUD.
+Both feed the same orientation-invariant geometry below (21 points in pixels
++ the same 21 in metric, camera-aligned 3D).
 
 mediapipe 1.0.0 dropped the old `mediapipe.solutions.hands` convenience API,
-so this uses the newer Tasks API directly, and draws the skeleton by hand
-since `mediapipe.solutions.drawing_utils` is also gone.
+so the fallback uses the Tasks API directly, and the skeleton is drawn by
+hand since `mediapipe.solutions.drawing_utils` is also gone.
 """
 from __future__ import annotations
 
@@ -12,10 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
-import numpy as np
-from mediapipe.tasks.python import vision
-from mediapipe.tasks.python.core.base_options import BaseOptions
-from mediapipe import Image, ImageFormat
+import numpy as np  # keep before any torch import (Jetson BLAS clash - see wilor_hand)
 
 MODEL_PATH = Path(__file__).parent / "models" / "hand_landmarker.task"
 
@@ -55,22 +64,38 @@ _DETECT_MAX_WIDTH = 640
 
 _PALM_IDS = [WRIST, INDEX_MCP, MIDDLE_MCP, 13, PINKY_MCP]   # palm centroid points
 _KNUCKLE_IDS = [INDEX_MCP, MIDDLE_MCP, 13, PINKY_MCP]       # hand-size / orientation points
+# Rigid palm segments (they don't change length with finger curl) used for
+# the orientation-invariant distance estimate. Spanning several directions
+# within the palm means some always lie across the image even when the hand
+# is edge-on.
+_PALM_SEGMENTS = np.array([
+    (WRIST, INDEX_MCP), (WRIST, MIDDLE_MCP), (WRIST, 13), (WRIST, PINKY_MCP), (WRIST, 1),
+    (INDEX_MCP, MIDDLE_MCP), (MIDDLE_MCP, 13), (13, PINKY_MCP), (INDEX_MCP, PINKY_MCP), (1, INDEX_MCP),
+])
 
 # Handedness-flicker guard: a label flip within this window, with the palm
 # still within this normalized distance of where the target hand last was,
 # is treated as the same (target) hand.
 _HANDEDNESS_HOLD_S = 0.4
 _HANDEDNESS_HOLD_DIST = 0.10
+# While engaged (process(follow=True)) the tracked hand is followed by
+# position continuity: a detection within this normalized distance of the
+# last tracked palm, seen within this many seconds, is the same hand
+# whatever its label.
+_FOLLOW_HOLD_S = 1.0
+_FOLLOW_DIST = 0.20
 
 
 @dataclass
 class HandObservation:
     present: bool
     matches_target: bool = False                     # True iff handedness == what we asked for
-    palm_xy_norm: tuple[float, float] = (0.5, 0.5)  # (x, y) in [0,1], image space
+    palm_xy_norm: tuple[float, float] = (0.5, 0.5)  # (x, y) in [0,1], image space: palm centroid
+    wrist_xy_norm: tuple[float, float] = (0.5, 0.5) # (x, y) in [0,1]: the wrist - the control point (it barely moves when the hand turns)
     pinch_norm: float = 0.0                          # 0 = pinched shut, 1 = fully open
     rotation_rad: float = 0.0                        # in-plane wrist twist; 0 = fingers pointing straight up
-    hand_scale: float = 0.0                          # mean wrist-to-knuckle dist / frame width; depth proxy (bigger = closer)
+    rotation_conf: float = 1.0                       # 0..1: share of the hand axis lying in the image plane (low = fingers point at the camera, twist unreliable)
+    hand_scale: float = 0.0                          # depth proxy (bigger = closer): f/Z from 3D-vs-pixel palm size, in px-of-hand / frame width; independent of palm orientation
     palm_facing: float = 1.0                         # |cos| of the angle between the palm normal and the camera axis: 1 = flat to the camera, 0 = edge-on
     palm_side: int = 0                               # +1/-1 = which side of the hand the camera sees (sign of the image-plane palm winding); flips when the hand turns over. 0 = unknown
     rude_gesture: bool = False                        # middle finger extended, index/ring/pinky curled - see app.py's easter egg
@@ -86,40 +111,112 @@ class HandTracker:
         num_hands: int = 1,
         min_detection_confidence: float = 0.5,
         min_tracking_confidence: float = 0.35,
+        backend: str = "auto",
     ):
-        """min_detection_confidence gates *acquiring* a hand - first
-        contact, or re-acquiring after tracking is fully lost - and stays
-        strict so noise doesn't get accepted as a hand. min_tracking_
-        confidence is deliberately looser: it covers both the hand-
-        presence score (is the already-tracked hand still there, frame to
-        frame) and the tracking IoU (is the previous frame's region still
-        a good match), which together decide whether MediaPipe keeps
-        riding the existing tracked region or throws it away and reruns
-        full palm detection. A too-strict threshold here means an
-        already-locked-on hand gets kicked back to fresh detection on
-        every minor pose change/motion blur - and a fresh detection's ROI
-        rarely lines up pixel-for-pixel with the one just discarded, so
-        that shows up as a small landmark jitter/jump even though the same
-        real hand never moved or left frame. Loosening it once already
-        tracking (this app's own grace-period tolerance in app.py's
-        _update_control handles genuine, longer drops) trades a little
-        acquisition strictness for a visibly steadier stream while
-        engaged."""
-        options = vision.HandLandmarkerOptions(
-            base_options=BaseOptions(model_asset_path=str(MODEL_PATH)),
-            running_mode=vision.RunningMode.VIDEO,
-            num_hands=num_hands,
-            min_hand_detection_confidence=min_detection_confidence,
-            min_hand_presence_confidence=min_tracking_confidence,
-            min_tracking_confidence=min_tracking_confidence,
-        )
-        self._detector = vision.HandLandmarker.create_from_options(options)
+        """backend: "auto" | "wilor" | "mediapipe" (see module docstring).
+        self.backend is the one actually running; self.backend_note says why
+        when auto fell back.
+
+        MediaPipe: min_detection_confidence gates *acquiring* a hand and
+        stays strict; min_tracking_confidence is looser - it decides whether
+        MediaPipe keeps riding the tracked region or reruns palm detection,
+        and a fresh detection's ROI rarely lines up with the old one (visible
+        as a landmark jump), so it's relaxed once tracking."""
+        self.num_hands = num_hands
+        self.backend, self.backend_note = "mediapipe", ""
+        self._wilor = None
+        self._detector = None
+        if backend in ("auto", "wilor"):
+            try:
+                from wilor_hand.pipeline import WilorPipeline
+                import mapping
+                self._wilor = WilorPipeline(
+                    det_conf=mapping.WILOR_DET_CONF, detect_hz=mapping.WILOR_DETECT_HZ,
+                    coast_s=mapping.WILOR_COAST_S, max_hands=num_hands,
+                )
+                self.backend = "wilor"
+            except Exception as e:  # noqa: BLE001 - any failure -> fallback (or re-raise if forced)
+                if backend == "wilor":
+                    raise
+                self.backend_note = f"WiLoR unavailable ({type(e).__name__}: {e}); using MediaPipe"
+                print(f"[hand] {self.backend_note}")
+        if self.backend == "mediapipe":
+            from mediapipe.tasks.python import vision
+            from mediapipe.tasks.python.core.base_options import BaseOptions
+            options = vision.HandLandmarkerOptions(
+                base_options=BaseOptions(model_asset_path=str(MODEL_PATH)),
+                running_mode=vision.RunningMode.VIDEO,
+                num_hands=num_hands,
+                min_hand_detection_confidence=min_detection_confidence,
+                min_hand_presence_confidence=min_tracking_confidence,
+                min_tracking_confidence=min_tracking_confidence,
+            )
+            self._detector = vision.HandLandmarker.create_from_options(options)
+        print(f"[hand] tracking backend: {self.backend}")
         self._t0 = time.monotonic()
         self._last_ts_ms = -1
         self._last_match_t = -1e9
         self._last_match_xy: tuple[float, float] | None = None
 
-    def process(self, frame_bgr: np.ndarray, want_handedness: str | None = "Right") -> HandObservation:
+    # -- backends: each returns (P (21,2) px, W (21,3) m or None, label, score) for the chosen hand
+    def _select(self, centers_norm, labels, want_handedness, follow):
+        """Index of the hand to report + whether it was picked by follow."""
+        idx = 0
+        follow_ok = (follow and self._last_match_xy is not None
+                     and time.monotonic() - self._last_match_t < _FOLLOW_HOLD_S)
+        if follow_ok:
+            # Engaged: follow the *same physical hand* by continuity, not by
+            # its left/right label - hands often get relabelled when they
+            # turn their back to the camera, which used to read as "hand lost".
+            d = [math.hypot(cx - self._last_match_xy[0], cy - self._last_match_xy[1]) for cx, cy in centers_norm]
+            idx = int(np.argmin(d))
+            if d[idx] > _FOLLOW_DIST:
+                follow_ok = False
+        if not follow_ok and want_handedness is not None:
+            idx = next((i for i, lab in enumerate(labels) if lab == want_handedness), 0)
+        return idx, follow_ok
+
+    def _infer_wilor(self, frame_bgr, want_handedness, follow):
+        h, w = frame_bgr.shape[:2]
+        tracks = self._wilor.update_tracks(frame_bgr)
+        if not tracks:
+            return None
+        # Labels: the detector sees the same mirrored frame MediaPipe did, and
+        # its raw left/right matches MediaPipe's raw label on it, so the
+        # app's handedness setting / display swap need no changes.
+        labels = ["Right" if t.is_right else "Left" for t in tracks]
+        centers = [(t.cx / w, t.cy / h) for t in tracks]
+        idx, follow_ok = self._select(centers, labels, want_handedness, follow)
+        r = self._wilor.estimate(frame_bgr, tracks[idx])
+        return r.kp2d, r.kp3d, labels[idx], r.score, follow_ok
+
+    def _infer_mediapipe(self, frame_bgr, want_handedness, follow):
+        from mediapipe import Image, ImageFormat
+        h, w = frame_bgr.shape[:2]
+        detect_frame = frame_bgr
+        if w > _DETECT_MAX_WIDTH:
+            detect_frame = cv2.resize(frame_bgr, (_DETECT_MAX_WIDTH, round(h * _DETECT_MAX_WIDTH / w)),
+                                      interpolation=cv2.INTER_AREA)
+        mp_image = Image(image_format=ImageFormat.SRGB, data=cv2.cvtColor(detect_frame, cv2.COLOR_BGR2RGB))
+        # VIDEO mode requires strictly increasing timestamps.
+        timestamp_ms = max(self._last_ts_ms + 1, int((time.monotonic() - self._t0) * 1000))
+        self._last_ts_ms = timestamp_ms
+        result = self._detector.detect_for_video(mp_image, timestamp_ms)
+        if not result.hand_landmarks:
+            return None
+        labels = [hl[0].category_name if hl else "" for hl in (result.handedness or [[]] * len(result.hand_landmarks))]
+        centers = [(sum(lm[j].x for j in _PALM_IDS) / len(_PALM_IDS), sum(lm[j].y for j in _PALM_IDS) / len(_PALM_IDS))
+                   for lm in result.hand_landmarks]
+        idx, follow_ok = self._select(centers, labels, want_handedness, follow)
+        P = np.array([(p.x * w, p.y * h) for p in result.hand_landmarks[idx]], dtype=np.float64)
+        world = getattr(result, "hand_world_landmarks", None)
+        W = (np.array([(p.x, p.y, p.z) for p in world[idx]], dtype=np.float64)
+             if world and idx < len(world) and world[idx] else None)
+        score = result.handedness[idx][0].score if result.handedness else 0.0
+        return P, W, labels[idx], score, follow_ok
+
+    def process(self, frame_bgr: np.ndarray, want_handedness: str | None = "Right",
+                follow: bool = False) -> HandObservation:
         """Always returns whatever hand it found (for display/debugging),
         with `matches_target` telling the caller whether it's the hand they
         asked for. This deliberately does NOT hide non-matching hands, so a
@@ -133,36 +230,14 @@ class HandTracker:
         wrist changed hand_scale (and so forward reach), and the in-plane
         rotation angle was skewed. Pixel space makes both rotation-invariant
         and geometrically correct."""
-        h, w = frame_bgr.shape[:2]  # original size - px below always scales to this, not the detector's input size
-        detect_frame = frame_bgr
-        if w > _DETECT_MAX_WIDTH:
-            detect_h = round(h * _DETECT_MAX_WIDTH / w)
-            detect_frame = cv2.resize(frame_bgr, (_DETECT_MAX_WIDTH, detect_h), interpolation=cv2.INTER_AREA)
-        rgb = cv2.cvtColor(detect_frame, cv2.COLOR_BGR2RGB)
-        mp_image = Image(image_format=ImageFormat.SRGB, data=rgb)
-        # VIDEO mode requires strictly increasing timestamps.
-        timestamp_ms = max(self._last_ts_ms + 1, int((time.monotonic() - self._t0) * 1000))
-        self._last_ts_ms = timestamp_ms
-        result = self._detector.detect_for_video(mp_image, timestamp_ms)
-
-        if not result.hand_landmarks:
+        h, w = frame_bgr.shape[:2]
+        if self._wilor is not None:
+            got = self._infer_wilor(frame_bgr, want_handedness, follow)
+        else:
+            got = self._infer_mediapipe(frame_bgr, want_handedness, follow)
+        if got is None:
             return HandObservation(present=False)
-
-        idx = 0
-        if want_handedness is not None and result.handedness:
-            match = next(
-                (i for i, hlist in enumerate(result.handedness)
-                 if hlist and hlist[0].category_name == want_handedness),
-                None,
-            )
-            if match is not None:
-                idx = match  # else fall through and just show hand[0] for debugging
-
-        lm = result.hand_landmarks[idx]
-        handedness = result.handedness[idx][0].category_name if result.handedness else ""
-        handedness_score = result.handedness[idx][0].score if result.handedness else 0.0
-
-        P = np.array([(p.x * w, p.y * h) for p in lm], dtype=np.float64)  # (21, 2) pixels
+        P, W, handedness, handedness_score, follow_ok = got
         px = [(int(x), int(y)) for x, y in P]
 
         # Palm centre = centroid of the wrist + 4 knuckles. Five rigid-ish
@@ -171,11 +246,13 @@ class HandTracker:
         # flex.
         palm_px = P[_PALM_IDS].mean(axis=0)
         palm_xy = (float(palm_px[0] / w), float(palm_px[1] / h))
+        wrist_xy = (float(P[WRIST, 0] / w), float(P[WRIST, 1] / h))
 
         label_matches = want_handedness is None or handedness == want_handedness
         now = time.monotonic()
         matches_target = label_matches
-        if label_matches:
+        if label_matches or follow_ok:
+            matches_target = True
             self._last_match_t, self._last_match_xy = now, palm_xy
         elif (
             self._last_match_xy is not None
@@ -189,46 +266,50 @@ class HandTracker:
             matches_target = True
             self._last_match_t, self._last_match_xy = now, palm_xy
 
-        # Hand size: mean wrist->knuckle length over 4 fingers (noise on any
-        # one landmark averages out), in pixels, normalized by frame width so
-        # it's a dimensionless depth proxy (bigger = closer).
         wrist = P[WRIST]
         knuckle_vecs = P[_KNUCKLE_IDS] - wrist
-        hand_scale_px = float(np.linalg.norm(knuckle_vecs, axis=1).mean()) + 1e-6
-        hand_scale = hand_scale_px / w
+        # W: (21, 3) metres, camera-aligned axes (WiLoR's MANO fit, or MediaPipe world landmarks)
 
-        pinch_raw = float(np.linalg.norm(P[THUMB_TIP] - P[INDEX_TIP])) / hand_scale_px
-        # Empirically pinch/hand-scale ratio runs ~0.1 (pinched) to ~1.3 (open hand).
-        pinch_norm = float(np.clip((pinch_raw - 0.1) / (1.3 - 0.1), 0.0, 1.0))
-
-        # In-plane wrist rotation: angle of the wrist -> mean-knuckle vector,
-        # 0 when pointing straight up in the (already-mirrored) image,
-        # positive = twisted clockwise. Image-plane only (2D), computed in
-        # pixel space so it's not skewed by the frame's aspect ratio.
-        axis = knuckle_vecs.mean(axis=0)
-        rotation_rad = float(np.arctan2(axis[0], -axis[1]))
-
-        # Palm orientation relative to the camera. The normal of the palm
-        # plane (wrist, index knuckle, pinky knuckle) from MediaPipe's
-        # *metric 3D* world landmarks; its component along the camera axis,
-        # |n_z|, is 1 for a palm held flat to the camera and falls toward 0
-        # as the hand turns edge-on - at which point the in-plane twist
-        # angle, hand size and pinch are all unreliable (the old failure
-        # mode: the wrist "twisting uncontrollably"). Which side faces the
-        # camera comes from the sign of the *image-plane* winding of the
-        # same three points: it flips when the hand turns over, whatever
-        # the handedness label says, so callers just remember the sign seen
-        # at engage and compare - no left/right-hand/mirroring assumptions.
-        palm_facing = 1.0
-        world = getattr(result, "hand_world_landmarks", None)
-        if world and idx < len(world) and world[idx]:
-            wl = world[idx]
-            a = np.array([wl[INDEX_MCP].x - wl[WRIST].x, wl[INDEX_MCP].y - wl[WRIST].y, wl[INDEX_MCP].z - wl[WRIST].z])
-            b = np.array([wl[PINKY_MCP].x - wl[WRIST].x, wl[PINKY_MCP].y - wl[WRIST].y, wl[PINKY_MCP].z - wl[WRIST].z])
+        # --- Orientation-invariant geometry -----------------------------
+        # 2D lengths shrink as the hand turns away from the camera
+        # (foreshortening), so 2D hand size, pinch and twist all change with
+        # palm orientation, not just with where the hand is. MediaPipe's
+        # world landmarks are metric 3D with camera-aligned axes, so for any
+        # rigid palm segment:   pixel length  ~=  (f / Z) * |world xy length|.
+        # A least-squares fit of that ratio over the palm segments gives
+        # f/Z - true distance - however the palm is turned.
+        if W is not None:
+            seg = _PALM_SEGMENTS
+            px_len = np.linalg.norm(P[seg[:, 1]] - P[seg[:, 0]], axis=1)
+            w_xy = np.linalg.norm(W[seg[:, 1], :2] - W[seg[:, 0], :2], axis=1)
+            f_over_z = float((px_len * w_xy).sum() / max(float((w_xy * w_xy).sum()), 1e-12))
+            knuckle_3d = float(np.linalg.norm(W[_KNUCKLE_IDS] - W[WRIST], axis=1).mean()) + 1e-6
+            # Same units as before (px of wrist->knuckle at that distance, /
+            # frame width) so existing calibration/HUD values still read sensibly.
+            hand_scale = f_over_z * knuckle_3d / w
+            # Pinch in 3D, relative to the hand's own 3D size: turning the
+            # hand doesn't open or close the gripper.
+            pinch_raw = float(np.linalg.norm(W[THUMB_TIP] - W[INDEX_TIP])) / knuckle_3d
+            # Twist ("flat rotation" of the palm): image-plane angle of the
+            # hand's 3D wrist->knuckles axis. `rotation_conf` = how much of
+            # that axis lies in the image plane; when the fingers point at
+            # the camera the angle is meaningless and callers hold it.
+            axis3 = (W[_KNUCKLE_IDS] - W[WRIST]).mean(axis=0)
+            rotation_rad = float(np.arctan2(axis3[0], -axis3[1]))
+            rotation_conf = float(np.linalg.norm(axis3[:2]) / (np.linalg.norm(axis3) + 1e-9))
+            a, b = W[INDEX_MCP] - W[WRIST], W[PINKY_MCP] - W[WRIST]
             nrm = np.cross(a, b)
-            nn = float(np.linalg.norm(nrm))
-            if nn > 1e-9:
-                palm_facing = float(abs(nrm[2]) / nn)
+            palm_facing = float(abs(nrm[2]) / (np.linalg.norm(nrm) + 1e-12))
+        else:  # no world landmarks: 2D fallback (orientation-dependent)
+            hand_scale_px = float(np.linalg.norm(knuckle_vecs, axis=1).mean()) + 1e-6
+            hand_scale = hand_scale_px / w
+            pinch_raw = float(np.linalg.norm(P[THUMB_TIP] - P[INDEX_TIP])) / hand_scale_px
+            axis = knuckle_vecs.mean(axis=0)
+            rotation_rad = float(np.arctan2(axis[0], -axis[1]))
+            rotation_conf = 1.0
+            palm_facing = 1.0
+        # pinch/hand-size ratio runs ~0.1 (pinched) to ~1.3 (open hand).
+        pinch_norm = float(np.clip((pinch_raw - 0.1) / (1.3 - 0.1), 0.0, 1.0))
         cross2d = float((P[INDEX_MCP, 0] - wrist[0]) * (P[PINKY_MCP, 1] - wrist[1])
                         - (P[INDEX_MCP, 1] - wrist[1]) * (P[PINKY_MCP, 0] - wrist[0]))
         palm_side = 1 if cross2d > 0 else -1 if cross2d < 0 else 0
@@ -259,8 +340,10 @@ class HandTracker:
             present=True,
             matches_target=matches_target,
             palm_xy_norm=palm_xy,
+            wrist_xy_norm=wrist_xy,
             pinch_norm=pinch_norm,
             rotation_rad=rotation_rad,
+            rotation_conf=rotation_conf,
             hand_scale=hand_scale,
             palm_facing=palm_facing,
             palm_side=palm_side,
@@ -272,7 +355,10 @@ class HandTracker:
         )
 
     def close(self) -> None:
-        self._detector.close()
+        if self._detector is not None:
+            self._detector.close()
+        if self._wilor is not None:
+            self._wilor.close()
 
 
 def _finger_extension(P: np.ndarray, wrist_idx: int, tip_idx: int, pip_idx: int) -> float:
@@ -286,7 +372,7 @@ def _finger_extension(P: np.ndarray, wrist_idx: int, tip_idx: int, pip_idx: int)
     return float(np.linalg.norm(P[tip_idx] - wrist) / (np.linalg.norm(P[pip_idx] - wrist) + 1e-6))
 
 
-_ENGAGE_GUIDE_TEXT = "palm to camera - hold here"
+_ENGAGE_GUIDE_TEXT = "hold here"
 
 
 def draw_engage_guide(
